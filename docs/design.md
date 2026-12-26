@@ -1,11 +1,10 @@
 # tandem: the same projects and conversations on each computer
 
-Status: a proposal, except [versions of everything](keep.md), [compare](compare.md) and the
-[sync of named projects](sync.md), which are built. `tandem` is a working name.
+Status: in use between two computers since 2026-12-26, in the place of Syncthing: [sync](sync.md),
+[versions of everything](keep.md), [compare](compare.md). This is the design from before it was built, with what
+was decided. More than two computers, and which computer has what, are not built.
 
-It replaces Syncthing and `peti-sync` for `~/dev` and the conversations of Claude, Codex and agy.
-
-## What Syncthing does here
+## What Syncthing did here
 
 Measured on `main` on 2026-12-26.
 
@@ -51,7 +50,7 @@ For each project and each pair of computers, tandem remembers the last state tha
 |---|---|---|
 | same as the base | changed | take the state from there |
 | changed | same as the base | give the state from here |
-| changed | changed | **stop this project and say so**. No file is written |
+| changed | changed | each file and branch that only one side changed is merged; for the same one, **stop this project and say so**. No file is written |
 | | equal to each other | the new base |
 
 Other projects go on. A person or an agent solves a stopped project with git, or chooses one side. The other
@@ -146,18 +145,13 @@ the place of `main`. Most of them are **data computers**: they only have the dat
 
 ## Order
 
-1. Done: core, scan and `tandem compare`: only reads. It shows how `x` and `main` differ. This is needed in any case
-   before Syncthing can go.
-2. Built, on trial with tandem itself since 2026-12-26: two-way for projects that a person names. Syncthing leaves
-   these out.
-3. Conversations of Claude and Codex.
-4. agy, then Syncthing off. `peti-sync move` uses tandem.
-
-At each step the way back is to give the project to Syncthing again. The two never have the same project.
+1. Done: core, scan and `tandem compare`: only reads.
+2. Done: two-way for all projects.
+3. Done: conversations of Claude, Codex and agy. Syncthing is off, and `peti-sync move` uses tandem.
+4. More than two computers: the groups above, and data computers.
 
 ## Not solved yet
 
-- Submodules, and repositories with several worktrees: the first version leaves them out and lists them.
 - A conversation on a Mac: its directory name has the path of the home (`-Users-` instead of `-home-`).
 - 102 of the git projects at the top of `~/dev` have no remote. tandem makes copies, but it is not a backup:
   `main` and `x` still need one.

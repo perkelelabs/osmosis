@@ -1,43 +1,81 @@
-# The same project on two computers
+# The same projects and conversations on two computers
 
 ```sh
-tandem sync perkelelabs/tandem -- koppi run main --              # ~/dev/perkelelabs/tandem here and there
-tandem sync --use here perkelelabs/tandem -- koppi run main --   # after a stop: this side counts
-tandem undo perkelelabs/tandem                                   # bring back what the last sync replaced here
+tandem sync --watch -- koppi run main --      # runs on: each change is on the other computer within seconds
+tandem status                                 # what needs a person
+tandem sync --use here PROJECT -- koppi run main --   # after a stop: this side counts, or --use there
+tandem undo PROJECT                           # bring back what the last sync replaced here
+tandem sync --dry-run -- koppi run main --    # only say what it would do
 ```
 
-`~/.config/tandem/projects` has the projects of the timer, one path below `~/dev` on each line. It must be the same on
-both computers: `peti-sync` reads it too and tells Syncthing to leave these projects alone. `scripts/install-sync.sh`
-installs the timer, on one computer of the two.
+`scripts/install-sync.sh` installs the first one as the service `tandem-sync`, on one computer of the two. The
+other one only needs the program, in the same version. Everything goes through the command after `--`: tandem
+opens no port.
 
-## What happens
+## What is synced
 
-tandem remembers the last state that both had, and compares it with the state of each side:
+- **Each project in `~/dev`**, also linked worktrees, submodules and projects in projects: the checked out
+  branch, all branches and tags, what the last fetch saw, remotes, hooks, `info/exclude`, all files that git does
+  not ignore, and `.env*`. The index and the stash stay on their computer. When a new commit arrives, what was
+  staged there is only changed, not staged.
+- **Files in `~/dev` without git**, together by their first directory.
+- **Conversations** of Claude, Codex and agy (`src/folder.rs` has the directories). agy has live databases: `peti-sync agy`
+  of koppi makes whole copies, and tandem carries those.
 
-| Here | There | Result |
-|---|---|---|
-| as then | changed | taken from there |
-| changed | as then | given |
-| changed | changed | stops, writes nothing, and shows a notification |
+A new project comes by itself. Not synced: builds and caches (`JUNK` in `src/lib.rs`), files above 1 GB, and the
+paths in `~/.config/tandem/left-out`, one below `~/dev` on each line. That file is only needed on the computer
+with the service. Restart the service after a change.
 
-It also stops when more than half of the files would go, or when a project is on one computer only.
+## Who wins
 
-The state is: the branch, all branches and tags, all files that git does not ignore, and `.env*`. The index, the
-stash, hooks, settings and what git ignores stay on their computer. When a new commit arrives, what was
-staged there is only changed, not staged.
+tandem remembers the last state that both had. What only one side changed since then goes to the other one, for
+each file, branch and tag by itself. So two agents can work on two branches, or on different files of one
+branch, on two computers. It stops the project, writes nothing and shows a notification when:
+
+- both sides changed the same file, or made commits on the branch that is checked out
+- a project disappeared on one side (a linked worktree just goes: its commits are in the project)
+- half of the files would go without a commit
+
+In a conversation usually one side only went on: the longer one stays. If both wrote, the newer one stays, the
+other one goes to `~/.local/state/tandem/folders/replaced` for 30 days, and a notification says so. A conversation that one side
+deletes stays on the other one, because the agents remove old ones by themselves.
 
 ## Safety
 
-- It does nothing while git works there, or while a merge or a rebase is open.
-- All new files are written to `.git/tandem-new` and checked by their hash first. A file that changed meanwhile
+- It does nothing while git works there, or while a merge or a rebase is open. After an hour it says so.
+- All new files are written next to the project and checked by their hash first. A file that changed meanwhile
   stops the write.
-- After the write it reads the project again. Only the same state on both becomes the new base.
+- After the write it reads the project again and checks each thing that it wrote.
 - What was replaced stays for 30 days in `~/.local/state/tandem/undo`, and the old commits in `refs/tandem/undo`.
   An undo can be undone, and goes to the other computer like each other change.
-- A write that breaks off in the middle stops the project at the next run. `tandem undo` brings the state before back.
-- Programs that the project names (hooks, filters) do not run.
+- A new project that was cut off in the middle starts again. It never looks like a whole one.
+- It stops before the disk is full, with 1 GB left.
+- Nothing that a project names (hooks, filters) runs.
+- When the other computer does not answer for an hour, it says so. `tandem status` has the time of the last answer.
 
-## Not synced yet
+## How it finds changes
 
-Projects with linked worktrees, submodules, a part of the history or of the files, a project inside, or a file above
-200 MB. It says so and changes nothing. A project that only one computer has must be copied first.
+The kernel tells it (inotify), here and there. Only that project, or that file of a conversation, is looked at.
+A run that looks at everything comes at the start, after each lost connection and every 30 minutes, so a
+change that was not told is only late. That run asks git only in projects where a size, a time or an inode changed.
+
+Of a large file only the blocks of 128 KB that changed are sent. Sending takes at most 2 MB/s. A file that
+changes all the time is sent every few seconds, not each time.
+
+## Compared with Syncthing
+
+Measured on 2026-12-26 between a laptop and a server, 206 projects and 117,000 files of conversations, with
+agents at work:
+
+| | Syncthing | tandem |
+|---|---|---|
+| A file in a project is on the other side after | 10 to 31 s | 1 to 2 s |
+| A line in a conversation | 18 to 34 s | 4 to 5 s |
+| A repository in the middle of a commit | arrives in pieces | arrives whole |
+| The same file on both sides | a copy with another name | stops and asks |
+| It cannot reach the other side, or the disk is full | silent | a notification |
+
+## Not synced
+
+Sparse checkouts, projects that borrow objects from another one, new commits of shallow clones. It says so.
+Before macOS can run the service, it needs another way than inotify; `tandem sync` works there with a timer.
