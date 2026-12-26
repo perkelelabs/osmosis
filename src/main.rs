@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use tandem::{Kept, find, keep};
+use tandem::{Kept, find, keep, keep_changed};
 
 const HELP: &str = "\
 tandem keep [--quiet] [DIR...]   keep the state of each git project below DIR (~/dev)
@@ -51,10 +51,19 @@ fn main() -> ExitCode {
 
 fn run_keep(dirs: &[PathBuf], quiet: bool) -> ExitCode {
     let host = tandem::host();
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| Some(std::env::home_dir()?.join(".cache")));
+    let seen = cache.map(|dir| dir.join("tandem/keep"));
     let mut failed = 0;
     let (mut new, mut same) = (0, 0);
     for project in dirs.iter().flat_map(|dir| find(dir).projects) {
-        match keep(&project, &host) {
+        let kept = match &seen {
+            Some(seen) => keep_changed(&project, &host, seen),
+            None => keep(&project, &host),
+        };
+        match kept {
             Ok(Kept::Same) => same += 1,
             Ok(Kept::New { commit, large }) => {
                 new += 1;

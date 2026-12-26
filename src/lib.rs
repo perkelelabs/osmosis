@@ -1,6 +1,9 @@
 use std::ffi::OsStr;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -90,30 +93,35 @@ fn ref_part(name: &str) -> String {
     }
 }
 
+/// Like `keep`, but does nothing when nothing changed since the last run that wrote to `seen`, a
+/// directory outside of the project.
+///
+/// `git add` sets the time of each object that it would write, also when the object is there. In a
+/// directory that is synced, all of them would go to the other computers after each run.
+pub fn keep_changed(project: &Path, host: &str, seen: &Path) -> Result<Kept, String> {
+    let git = Git::open(project);
+    let mut path = DefaultHasher::new();
+    (project, host).hash(&mut path);
+    let seen = seen.join(format!("{:016x}", path.finish()));
+    // Before the files are read: what changes meanwhile is a change for the next run.
+    let files = git.files()?;
+    let state = |git: &Git| format!("{files:016x}\n{}", git.refs(host));
+    if fs::read_to_string(&seen).is_ok_and(|last| last == state(&git)) {
+        return Ok(Kept::Same);
+    }
+    let kept = keep(project, host)?;
+    // Without it the next run only does more.
+    if let Some(dir) = seen.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let _ = fs::write(&seen, state(&git));
+    Ok(kept)
+}
+
 /// Commits the files of `project` as they are now to `refs/keep/<host>/<worktree>`. The branch,
 /// the index and the files stay as they are.
 pub fn keep(project: &Path, host: &str) -> Result<Kept, String> {
-    let mut git = Git {
-        project,
-        index: None,
-        filters: Vec::new(),
-    };
-    // A filter is a program that the settings of the repository name. An agent that can only change
-    // its project must not start one here. More commands than `add` run them.
-    let names = git
-        .run(
-            &["config", "--name-only", "--get-regexp", r"^filter\."],
-            None,
-        )
-        .unwrap_or_default();
-    for name in String::from_utf8_lossy(&names).lines() {
-        let value = if name.ends_with(".required") {
-            "false"
-        } else {
-            ""
-        };
-        git.filters.push(format!("{name}={value}"));
-    }
+    let git = Git::open(project);
     let dir = PathBuf::from(git.line(&["rev-parse", "--absolute-git-dir"])?);
     if git.line(&["rev-parse", "--is-inside-work-tree"])? != "true" {
         return Ok(Kept::Same);
@@ -133,7 +141,17 @@ pub fn keep(project: &Path, host: &str) -> Result<Kept, String> {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             return Err(format!("index: {error}"));
         }
-        _ => {}
+        Err(_) => {}
+        Ok(_) => {
+            // git reads a file again when it is as new as the index. A newer copy would hide a
+            // change in the same second that left the size as it was.
+            let time = fs::metadata(dir.join("index")).and_then(|about| about.modified());
+            time.and_then(|time| {
+                let copy = fs::OpenOptions::new().write(true).open(&index.0)?;
+                copy.set_modified(time)
+            })
+            .map_err(|error| format!("index: {error}"))?;
+        }
     }
     let git = Git {
         project,
@@ -220,6 +238,82 @@ struct Git<'a> {
     index: Option<&'a Path>,
     /// Settings that turn the filters off.
     filters: Vec<String>,
+}
+
+impl<'a> Git<'a> {
+    fn open(project: &'a Path) -> Self {
+        let mut git = Git {
+            project,
+            index: None,
+            filters: Vec::new(),
+        };
+        // A filter is a program that the settings of the repository name. An agent that can only change
+        // its project must not start one here. More commands than `add` run them.
+        let names = git
+            .run(
+                &["config", "--name-only", "--get-regexp", r"^filter\."],
+                None,
+            )
+            .unwrap_or_default();
+        for name in String::from_utf8_lossy(&names).lines() {
+            let value = if name.ends_with(".required") {
+                "false"
+            } else {
+                ""
+            };
+            git.filters.push(format!("{name}={value}"));
+        }
+        git
+    }
+
+    /// Changes when the index, or a file that is not as in the index, changes. Reads no files.
+    fn files(&self) -> Result<u64, String> {
+        let mut state = DefaultHasher::new();
+        for name in ["index", "config", "info/attributes"] {
+            let path = self.line(&["rev-parse", "--path-format=absolute", "--git-path", name])?;
+            fs::read(path).ok().hash(&mut state);
+        }
+        // "dirty" would run git in the submodules, with their settings.
+        let changed = [
+            "diff-files",
+            "--name-only",
+            "--no-relative",
+            "--ignore-submodules=dirty",
+            "-z",
+        ];
+        let new = ["ls-files", "--others", "--exclude-standard", "-z"];
+        for command in [&changed[..], &new[..]] {
+            let out = self.run(command, None)?;
+            for file in out.split(|byte| *byte == 0).filter(|file| !file.is_empty()) {
+                file.hash(&mut state);
+                let path = self.project.join(OsStr::from_bytes(file));
+                let Ok(about) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if about.is_dir() {
+                    // A project in the project: only its commit is kept.
+                    let inner = Git {
+                        project: &path,
+                        index: None,
+                        filters: Vec::new(),
+                    };
+                    inner.line(&["rev-parse", "HEAD"]).ok().hash(&mut state);
+                    continue;
+                }
+                (about.ino(), about.mode(), about.len()).hash(&mut state);
+                (about.mtime(), about.mtime_nsec()).hash(&mut state);
+                (about.ctime(), about.ctime_nsec()).hash(&mut state);
+            }
+        }
+        Ok(state.finish())
+    }
+
+    /// Where HEAD and the versions of this computer are.
+    fn refs(&self, host: &str) -> String {
+        let head = self.line(&["rev-parse", "--verify", "--quiet", "HEAD"]);
+        let kept = self.line(&["for-each-ref", &format!("refs/keep/{host}/")]);
+        format!("{}\n{}", head.unwrap_or_default(), kept.unwrap_or_default())
+    }
 }
 
 impl Git<'_> {

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use tandem::{Kept, LARGE, find, keep};
+use tandem::{Kept, LARGE, find, keep, keep_changed};
 
 struct Dir(PathBuf);
 
@@ -271,4 +271,79 @@ fn finds_projects_worktrees_and_what_is_in_none() {
     assert_eq!(keep(&project, "box").unwrap(), Kept::Same);
     let kept = git(&project, &["show", "refs/keep/box/worktree-tree:file"]);
     assert_eq!(kept, "in the worktree");
+}
+
+#[test]
+fn a_run_without_a_change_does_not_touch_the_objects() {
+    let dir = Dir::new();
+    let project = dir.project();
+    let seen = dir.0.join("seen");
+    commit(&project, "one");
+    fs::write(project.join("file"), "changed").unwrap();
+    fs::write(project.join("new"), "new").unwrap();
+    let run = || keep_changed(&project, "box", &seen).unwrap();
+    assert!(is_new(&run()));
+
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let object = |name: &str| {
+        let id = git(&project, &["rev-parse", &format!("{REF}:{name}")]);
+        project.join(format!(".git/objects/{}/{}", &id[..2], &id[2..]))
+    };
+    let objects = [object("file"), object("new")];
+    for path in &objects {
+        // Objects are read-only. The owner may set the time all the same.
+        let set = Command::new("touch")
+            .args(["-d", "@1000000000"])
+            .arg(path)
+            .status();
+        assert!(set.unwrap().success());
+    }
+    assert_eq!(run(), Kept::Same);
+    for path in &objects {
+        assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), old);
+    }
+}
+
+#[test]
+fn each_kind_of_change_is_seen() {
+    let dir = Dir::new();
+    let project = dir.project();
+    let seen = dir.0.join("seen");
+    commit(&project, "one");
+    fs::create_dir(project.join("sub")).unwrap();
+    let run = || keep_changed(&project, "box", &seen).unwrap();
+    let new = |what: &str| {
+        assert!(is_new(&run()), "{what}");
+        assert_eq!(run(), Kept::Same, "after: {what}");
+    };
+    assert_eq!(run(), Kept::Same);
+    fs::write(project.join("file"), "two").unwrap();
+    new("a changed file");
+    fs::write(project.join("file"), "six").unwrap();
+    new("the same size");
+    fs::write(project.join("sub/new"), "a").unwrap();
+    new("a new file");
+    fs::write(project.join("sub/new"), "b").unwrap();
+    new("a new file that changed");
+    git(&project, &["add", "."]);
+    fs::remove_file(project.join("file")).unwrap();
+    new("a removed file");
+    fs::write(project.join(".gitignore"), "sub\n").unwrap();
+    git(&project, &["rm", "-rq", "--cached", "sub"]);
+    new("a file that is ignored now");
+    git(&project, &["add", "--all"]);
+    git(&project, &["commit", "-qm", "all"]);
+    run();
+    assert_eq!(run(), Kept::Same, "a commit");
+
+    let inner = project.join("inner");
+    fs::create_dir(&inner).unwrap();
+    git(&inner, &["init", "-q", "-b", "main"]);
+    commit(&inner, "one");
+    new("a project in the project");
+    commit(&inner, "two");
+    new("a commit in it");
+
+    git(&project, &["update-ref", "-d", REF]);
+    new("the version is gone");
 }
