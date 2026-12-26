@@ -75,26 +75,44 @@ rules. The names here are examples:
 
 ```toml
 [groups]
+full = ["main", "full-2", "full-3"] # always on, in different datacenters
 mac = ["mmm"]
-linux = ["x", "main"]
+linux = ["x"]
 
 [dirs]
-"mac" = ["mac"]        # ~/dev/mac only goes to the Macs
+"mac" = ["mac"]        # of the laptops, ~/dev/mac only goes to the Macs
 "linux" = ["linux"]
 "*" = ["mac", "linux"] # all the rest
 ```
 
+- `full` has everything, always, and needs no rule. The rules are for the other computers.
 - The longest directory that fits wins. A computer that is not in the rule never gets the files, only the
   rule.
 - A project that is moved to another directory follows the rule of the new one. A computer that is no longer in
   it removes its copy only when each computer in the new rule has confirmed the same state, and the copy stays
   among the replaced files for 30 days.
 - A new computer is added to a group and gets the directories of that group.
-- Two computers of a group must be awake at the same time to exchange a project, or a third one of the group
-  that always runs has it in between. With only laptops in a group there is none.
+- Laptops need not be awake at the same time: a computer of `full` has it in between.
 - What a computer has, it has completely. There is no lazy loading: a search through `~/dev` would find
   nothing in a missing project, or stop until all of it has loaded.
-- Conversations go with their project: those of `~/dev/mac` only go to the Macs.
+- Conversations go with their project: those of `~/dev/mac` go to the Macs and to `full`.
+
+## When `main` is lost
+
+Decided on 2026-12-26: a few computers in different datacenters have everything, so that any of them can take
+the place of `main`.
+
+- They are equal: no computer is the only one that takes changes. A laptop talks to each one that it reaches,
+  so nothing has to be switched over when one is gone.
+- A project shows on how many computers of `full` its newest state is. What only one computer has is not safe
+  yet, and the status says so.
+- A new computer of `full` copies everything from the others and counts only when it has compared all of it.
+- **A copy is not a backup.** A deletion or a broken file goes to all of them within seconds. So each computer
+  of `full` also keeps the earlier states by itself: 30 days, and no computer can delete those of another one.
+- Each one has all code, conversations and what else is in `~/dev`, also secrets in it. So: encrypted disks, no
+  open port except in the tailnet, and a login of its own.
+- The sync has files, not running programs. The terminals and agents on `main` are gone with it; their
+  conversations go on with `resume` on another computer. The setup of the computer comes from the peti recipe.
 
 ## Safety
 
