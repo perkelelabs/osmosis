@@ -44,4 +44,4 @@ Clones of other people's projects are not on the server. Their versions are only
 ## Install
 
 `scripts/build.sh` builds a static program in Podman; `test`, `clippy` and `fmt` check it. `scripts/install.sh` installs
-it with its timer on this computer. In a peti the recipe does that (`~/dev/peti-recipe`).
+it with its timer on this computer. In a koppi the recipe does that (`~/dev/koppi-recipe`).

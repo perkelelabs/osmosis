@@ -584,7 +584,7 @@ fn conversations_go_on_on_the_other_computer() {
 fn a_change_in_the_middle_of_a_large_file_arrives() {
     let two = Two::new("blocks");
     let of = |home: &str| {
-        let dir = two.0.join(home).join(".local/state/peti-sync/agy");
+        let dir = two.0.join(home).join(".local/state/koppi-sync/agy");
         dir.join("x@a.db")
     };
     let mut data: Vec<u8> = (0..700_000_u32)

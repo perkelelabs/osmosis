@@ -46,8 +46,8 @@ pub const FOLDERS: [Folder; 5] = [
         ".gemini/antigravity-cli/annotations",
         false,
     ),
-    // Whole copies of the databases of agy, which `peti-sync agy` makes and takes.
-    folder("agy-copies", ".local/state/peti-sync/agy", true),
+    // Whole copies of the databases of agy, which `koppi-sync agy` makes and takes.
+    folder("agy-copies", ".local/state/koppi-sync/agy", true),
 ];
 
 const fn folder(name: &'static str, path: &'static str, deletes: bool) -> Folder {

@@ -27,8 +27,8 @@ What does not fit:
 2. **It does not know a project.** A conflict is a copy of one file. Two halves of a change can come from
    two computers, and nobody is told.
 3. **It does not know the logs of the agents.** A file that grows at the end is read and hashed again.
-4. **It cannot take a live SQLite database.** `peti-sync` makes whole copies next to the originals: 2.0 GB.
-5. **The ignore rules are not live.** `peti-sync` asks git in each repository and writes 80 lines of
+4. **It cannot take a live SQLite database.** `koppi-sync` makes whole copies next to the originals: 2.0 GB.
+5. **The ignore rules are not live.** `koppi-sync` asks git in each repository and writes 80 lines of
    `.stignore`. A new build directory syncs until the next run.
 6. **A failure is silent.** It stopped on 2026-12-25 at 19:09 after four starts in five seconds and an empty
    panic log. Nothing said so. The disk of the host was full: its journal stopped in the same minute with "No space
@@ -109,7 +109,7 @@ the place of `main`. Most of them are **data computers**: they only have the dat
   no git hooks.
 - It has no working copies that a person edits, so it never makes a change of its own and never a conflict. It
   passes on what the others have.
-- After the loss of `main`, a new computer gets the peti recipe and copies all data from a data computer.
+- After the loss of `main`, a new computer gets the koppi recipe and copies all data from a data computer.
   Until then the laptops go on with the data computers.
 - They are equal: no computer is the only one that takes changes. A laptop talks to each one that it reaches,
   so nothing has to be switched over when one is gone.
@@ -121,7 +121,7 @@ the place of `main`. Most of them are **data computers**: they only have the dat
 - Each one has all code, conversations and what else is in `~/dev`, also secrets in it. So: encrypted disks, no
   open port except in the tailnet, and a login of its own.
 - The sync has files, not running programs. The terminals and agents on `main` are gone with it; their
-  conversations go on with `resume` on another computer. The setup of the computer comes from the peti recipe.
+  conversations go on with `resume` on another computer. The setup of the computer comes from the koppi recipe.
 
 ## Safety
 
@@ -147,7 +147,7 @@ the place of `main`. Most of them are **data computers**: they only have the dat
 
 1. Done: core, scan and `osmosis compare`: only reads.
 2. Done: two-way for all projects.
-3. Done: conversations of Claude, Codex and agy. Syncthing is off, and `peti-sync move` uses osmosis.
+3. Done: conversations of Claude, Codex and agy. Syncthing is off, and `koppi-sync move` uses osmosis.
 4. More than two computers: the groups above, and data computers.
 
 ## Not solved yet

@@ -20,7 +20,7 @@ opens no port.
   not ignore, and `.env*`. The index and the stash stay on their computer. When a new commit arrives, what was
   staged there is only changed, not staged.
 - **Files in `~/dev` without git**, together by their first directory.
-- **Conversations** of Claude, Codex and agy (`src/folder.rs` has the directories). agy has live databases: `peti-sync agy`
+- **Conversations** of Claude, Codex and agy (`src/folder.rs` has the directories). agy has live databases: `koppi-sync agy`
   of koppi makes whole copies, and osmosis carries those.
 
 A new project comes by itself. Not synced: builds and caches (`JUNK` in `src/lib.rs`), files above 1 GB, and the
