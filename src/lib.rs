@@ -1,3 +1,6 @@
+pub mod compare;
+pub mod scan;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -220,6 +223,35 @@ pub fn keep(project: &Path, host: &str) -> Result<Kept, String> {
     let old = last.unwrap_or_else(|| "0".repeat(commit.len()));
     git.run(&["update-ref", &name, &commit, &old], None)?;
     Ok(Kept::New { commit, large })
+}
+
+/// What the commit `here` is to the commit `there`, as far as this computer knows both.
+pub fn relation(project: &Path, here: &[u8], there: &[u8]) -> String {
+    let [a, b] = [here, there].map(|commit| String::from_utf8_lossy(commit).into_owned());
+    if a.is_empty() || b.is_empty() {
+        return if a.is_empty() {
+            "only there"
+        } else {
+            "only here"
+        }
+        .to_owned();
+    }
+    // They go to git as arguments.
+    let is_hash = |commit: &str| commit.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let git = Git::open(project);
+    let range = format!("{a}...{b}");
+    let counts = (is_hash(&a) && is_hash(&b))
+        .then(|| {
+            git.line(&["rev-list", "--left-right", "--count", &range])
+                .ok()
+        })
+        .flatten();
+    match counts.as_deref().and_then(|counts| counts.split_once('\t')) {
+        None => "differs, and the commit from there is not here".to_owned(),
+        Some((ahead, "0")) => format!("{ahead} commits newer here"),
+        Some(("0", behind)) => format!("{behind} commits newer there"),
+        Some((ahead, behind)) => format!("split: {ahead} commits only here, {behind} only there"),
+    }
 }
 
 struct Temporary(PathBuf);

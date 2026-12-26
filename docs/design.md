@@ -1,6 +1,6 @@
 # tandem: the same projects and conversations on each computer
 
-Status: a proposal, except [versions of everything](keep.md), which is built. `tandem` is a working name.
+Status: a proposal, except [versions of everything](keep.md) and [compare](compare.md), which are built. `tandem` is a working name.
 
 It replaces Syncthing and `peti-sync` for `~/dev` and the conversations of Claude, Codex and agy.
 
@@ -31,7 +31,8 @@ What does not fit:
 5. **The ignore rules are not live.** `peti-sync` asks git in each repository and writes 80 lines of
    `.stignore`. A new build directory syncs until the next run.
 6. **A failure is silent.** It stopped on 2026-12-25 at 19:09 after four starts in five seconds and an empty
-   panic log. Nothing said so. The cause is not known: its journal is on the host of the peti.
+   panic log. Nothing said so. The disk of the host was full: its journal stopped in the same minute with "No space
+   left on device".
 
 What it does well, and the replacement must do too: it writes a new file next to the old one and renames it,
 it keeps replaced files for 30 days, it works again after days without a network, and it needs no server.
@@ -128,6 +129,7 @@ the place of `main`. Most of them are **data computers**: they only have the dat
   tries later.
 - New files are written to a temporary directory on the same disk, checked by hash, and renamed.
 - What a write replaces or deletes stays for 30 days, and `tandem undo <project>` brings it back.
+- When the disk is almost full it stops and says so, before a write fails.
 - If a plan deletes more than half of a project or empties it, it stops and asks.
 - A project directory that disappeared is a question, never "all files deleted".
 - `tandem status` and pytty show a peer that did not answer for an hour and each stopped project. A crash is
@@ -143,7 +145,7 @@ the place of `main`. Most of them are **data computers**: they only have the dat
 
 ## Order
 
-1. Core, scan and `tandem compare`: only reads. It shows how `x` and `main` differ. This is needed in any case
+1. Done: core, scan and `tandem compare`: only reads. It shows how `x` and `main` differ. This is needed in any case
    before Syncthing can go.
 2. Two-way for one project that a person names. Syncthing leaves that project out.
 3. Conversations of Claude and Codex.

@@ -7,3 +7,6 @@ publish = false
 
 [profile.release]
 strip = true
+
+[dependencies]
+sha2 = { version = "0.10", default-features = false }
