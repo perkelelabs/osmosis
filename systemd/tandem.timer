@@ -1,0 +1,9 @@
+[Unit]
+Description=Keep a version of all projects in ~/dev every five minutes
+
+[Timer]
+OnStartupSec=1min
+OnUnitInactiveSec=5min
+
+[Install]
+WantedBy=timers.target

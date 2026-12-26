@@ -1,6 +1,6 @@
 # tandem: the same projects and conversations on each computer
 
-Status: a proposal. Nothing is built. `tandem` is a working name.
+Status: a proposal, except [versions of everything](keep.md), which is built. `tandem` is a working name.
 
 It replaces Syncthing and `peti-sync` for `~/dev` and the conversations of Claude, Codex and agy.
 

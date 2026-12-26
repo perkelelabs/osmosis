@@ -1,0 +1,9 @@
+[package]
+name = "tandem"
+version = "0.1.0"
+edition = "2024"
+description = "Keeps the versions of all projects"
+publish = false
+
+[profile.release]
+strip = true
