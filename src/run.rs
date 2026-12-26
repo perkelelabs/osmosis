@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use osmosis::apply;
 use osmosis::board::{Board, Event, Lane};
 use osmosis::compare::Bytes;
-use osmosis::folder::{self, Entry, FOLDERS, Folder, Local, PART, Step, Table};
+use osmosis::folder::{self, Entry, FOLDERS, Folder, Local, Name, PART, Step, Table};
 use osmosis::link::{self, Failed, Link, VERSION};
 use osmosis::project::{LATER, Place, Unit};
 use osmosis::stock::{self, Item as Content};
@@ -306,7 +306,7 @@ fn answer_files(
 }
 
 fn some(entry: Option<&Entry>) -> Bytes {
-    let one = entry.map(|entry| (b"-".to_vec(), entry.clone()));
+    let one = entry.map(|entry| (Name::from(&b"-"[..]), entry.clone()));
     folder::write_table(&one.into_iter().collect())
 }
 
@@ -1638,7 +1638,7 @@ impl Client {
                 let there = self.link.answer()?;
                 done.map_err(mine)?;
                 let there = folder::read_table(&there).map_err(mine)?;
-                let mut all: BTreeSet<Bytes> = there.keys().cloned().collect();
+                let mut all: BTreeSet<Name> = there.keys().cloned().collect();
                 for table in [&local.now, &local.base.table] {
                     all.extend(folder::below(table, names).map(|(name, _)| name.clone()));
                 }
@@ -1670,7 +1670,7 @@ impl Client {
                     }
                 }
                 let base = &local.base.table;
-                let mut names: BTreeSet<Bytes> = local.now.keys().cloned().collect();
+                let mut names: BTreeSet<Name> = local.now.keys().cloned().collect();
                 names.extend(base.keys().chain(there.keys()).cloned());
                 (local, there, names)
             }
@@ -1753,7 +1753,7 @@ impl Client {
             let mut files = Vec::new();
             for ((name, entry), blocks) in part.iter().zip(blocks) {
                 if let Ok((given, _)) = local.give(name, blocks) {
-                    files.push((name, entry.as_ref(), some(there.get::<Bytes>(name)), given));
+                    files.push((name, entry.as_ref(), some(there.get::<Name>(name)), given));
                 }
             }
             let mut question: Vec<&[u8]> = vec![b"put", id];
@@ -1892,20 +1892,20 @@ fn say_steps(folder: &Folder, base: &Table, here: &Table, there: &Table) {
 
 fn set(table: &mut Table, name: &[u8], entry: Option<&Entry>) {
     match entry {
-        Some(entry) => table.insert(name.to_vec(), entry.clone()),
+        Some(entry) => table.insert(name.into(), entry.clone()),
         None => table.remove(name),
     };
 }
 
 /// Notes that both have `entry` now.
 fn done(new: &mut Table, name: &[u8], entry: Option<&Entry>) {
-    new.insert(name.to_vec(), entry.cloned().unwrap_or_else(folder::gone));
+    new.insert(name.into(), entry.cloned().unwrap_or_else(folder::gone));
 }
 
 /// Parts that fit in one message.
 fn batches<'a, E: std::borrow::Borrow<Entry>>(
-    files: &'a [(&'a Bytes, Option<E>)],
-) -> impl Iterator<Item = &'a [(&'a Bytes, Option<E>)]> {
+    files: &'a [(&'a Name, Option<E>)],
+) -> impl Iterator<Item = &'a [(&'a Name, Option<E>)]> {
     let mut left = files;
     std::iter::from_fn(move || {
         let mut size = 0;

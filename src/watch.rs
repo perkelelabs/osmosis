@@ -8,6 +8,7 @@ use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::compare::Bytes;
@@ -99,16 +100,16 @@ impl Changes {
 enum Of {
     /// A directory that has projects, and perhaps files, but is in none.
     Outside,
-    Project(Bytes),
+    Project(Arc<[u8]>),
     /// The repository of a project.
-    Git(Bytes),
+    Git(Arc<[u8]>),
     Folder(usize),
 }
 
 struct Dir {
     of: Of,
     /// Below the root, the project, the repository or the folder.
-    below: Bytes,
+    below: Box<[u8]>,
 }
 
 pub struct Watcher {
@@ -170,7 +171,7 @@ impl Watcher {
         }
         let dir = Dir {
             of: of.clone(),
-            below: below.to_vec(),
+            below: below.into(),
         };
         self.dirs.insert(id, dir);
         true
@@ -216,7 +217,7 @@ impl Watcher {
             self.look_again(name);
             return;
         }
-        let of = Of::Git(name.to_vec());
+        let of = Of::Git(name.into());
         self.add(&layout.dir, &of, b"");
         if layout.kind == Kind::Project {
             for part in ["hooks", "info", "refs/heads", "refs/tags", "refs/remotes"] {
@@ -225,7 +226,7 @@ impl Watcher {
         }
         let ignored = self.place.ignored(name).into_iter().collect();
         let top = self.place.root.join(os(name));
-        self.tree(&top, &Of::Project(name.to_vec()), b"", &ignored);
+        self.tree(&top, &Of::Project(name.into()), b"", &ignored);
     }
 
     fn tree(&mut self, top: &Path, of: &Of, below: &[u8], ignored: &BTreeSet<Bytes>) {
@@ -366,7 +367,7 @@ impl Watcher {
         let Some(Dir { of, below }) = self.dirs.get(&id) else {
             return;
         };
-        let (of, below) = (of.clone(), below.clone());
+        let (of, below) = (of.clone(), below.to_vec());
         let is_dir = mask & IS_DIR != 0;
         // The times of a directory are not synced.
         if is_dir && mask & (CREATE | DELETE | MOVED) == 0 {
@@ -387,9 +388,9 @@ impl Watcher {
                     let start = [&path[..], b"/"].concat();
                     for dir in self.dirs.values() {
                         if let Of::Project(name) = &dir.of
-                            && (*name == path || name.starts_with(&start))
+                            && (**name == *path || name.starts_with(&start))
                         {
-                            changes.units.insert(name.clone());
+                            changes.units.insert(name.to_vec());
                         }
                     }
                 }
@@ -400,6 +401,7 @@ impl Watcher {
                     .insert(if is_root { b"." } else { top }.to_vec());
             }
             Of::Project(name) => {
+                let name = name.to_vec();
                 if part == b".git" {
                     again.insert(name.clone());
                     again.insert(if below.is_empty() {
@@ -418,6 +420,7 @@ impl Watcher {
                 }
             }
             Of::Git(name) => {
+                let name = name.to_vec();
                 let is_state = [
                     &b"HEAD"[..],
                     b"index",

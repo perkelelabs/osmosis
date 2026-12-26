@@ -22,7 +22,7 @@ def lane(n):
     if "INIT (0" not in o: return ["init failed "+o[-500:]]
     k=0
     while time.time()<end:
-        k+=1; c=r.uniform(1.5,9); vm(d,"work",first*1000+n*100+k,c); o=vm(d,"check",1); l=[x[x.index("RESULT"):] for x in o.splitlines() if "RESULT" in x]; res.append(f"cut {c:.1f}s: "+(l[0] if l else "NO RESULT "+o[-400:]))
+        k+=1; c=r.uniform(1.5,9); vm(d,"work",first*1000+n*100+k,c); time.sleep(3); o=vm(d,"check",1); l=[x[x.index("RESULT"):] for x in o.splitlines() if "RESULT" in x]; res.append(f"cut {c:.1f}s: "+(l[0] if l else "NO RESULT "+o[-400:]))
     return res
 with ThreadPoolExecutor(lanes) as e:
     a=[x for l in e.map(lane,range(lanes)) for x in l]

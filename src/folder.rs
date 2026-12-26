@@ -4,9 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::ops::Bound;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
@@ -67,10 +69,14 @@ impl Folder {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub size: u64,
-    pub hash: Bytes,
+    pub hash: Name,
 }
 
-pub type Table = BTreeMap<Bytes, Entry>;
+/// The tables of two computers and what both had are nearly the same, and have a hundred thousand names: each
+/// name and hash is only once in memory.
+pub type Name = Arc<[u8]>;
+
+pub type Table = BTreeMap<Name, Entry>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
@@ -136,8 +142,8 @@ pub fn read_table(data: &[u8]) -> Result<Table, String> {
         if !is_inside(name) {
             return Err(format!("the list has a wrong name: {}", shown(name)));
         }
-        let (size, hash) = (u64::from_be_bytes(size), hash.to_vec());
-        all.insert(name.to_vec(), Entry { size, hash });
+        let (size, hash) = (u64::from_be_bytes(size), Name::from(*hash));
+        all.insert(Name::from(*name), Entry { size, hash });
     }
     Ok(all)
 }
@@ -146,7 +152,7 @@ pub fn read_table(data: &[u8]) -> Result<Table, String> {
 pub fn gone() -> Entry {
     Entry {
         size: 0,
-        hash: Bytes::new(),
+        hash: Name::from(&b""[..]),
     }
 }
 
@@ -166,12 +172,13 @@ pub fn changes(old: &Table, new: &Table) -> Table {
 pub fn below<'a>(
     table: &'a Table,
     names: &'a BTreeSet<Bytes>,
-) -> impl Iterator<Item = (&'a Bytes, &'a Entry)> {
+) -> impl Iterator<Item = (&'a Name, &'a Entry)> {
     names.iter().flat_map(|name| {
         let start = [name, &b"/"[..]].concat();
         let end = [name, &b"0"[..]].concat(); // The byte after the slash.
-        let itself = table.get_key_value(name);
-        itself.into_iter().chain(table.range(start..end))
+        let itself = table.get_key_value(&name[..]);
+        let all = (Bound::Included(&start[..]), Bound::Excluded(&end[..]));
+        itself.into_iter().chain(table.range::<[u8], _>(all))
     })
 }
 
@@ -304,6 +311,15 @@ impl Local {
         if root.exists() {
             walk(&root, &Bytes::new(), &mut hashes, &mut now)?;
         }
+        // Most are as in the base.
+        let mut shared = Table::new();
+        while let Some((name, entry)) = now.pop_first() {
+            match base.table.get_key_value(&name) {
+                Some((name, same)) if *same == entry => shared.insert(name.clone(), same.clone()),
+                _ => shared.insert(name, entry),
+            };
+        }
+        let now = shared;
         if hashes.is_changed(parts.len() / 3) {
             let mut parts = Vec::new();
             hashes.write(&mut parts);
@@ -485,7 +501,8 @@ impl Local {
         }
         fs::rename(&new, &path).map_err(at(&path))?;
         let hash = hash.to_vec();
-        self.now.insert(name.to_vec(), Entry { size, hash });
+        let hash = hash.into();
+        self.now.insert(name.into(), Entry { size, hash });
         Ok(true)
     }
 
@@ -494,7 +511,7 @@ impl Local {
         match (fs::symlink_metadata(&path), before) {
             (Err(error), None) if missing(&error) => Ok(true),
             (Ok(about), Some(before)) if !about.is_dir() => Ok(about.len() == before.size
-                && crate::scan::hash(&self.root, os(name)) == before.hash),
+                && crate::scan::hash(&self.root, os(name))[..] == before.hash[..]),
             _ => Ok(false),
         }
     }
@@ -618,7 +635,8 @@ fn look(root: &Path, name: &[u8], about: &fs::Metadata, hashes: &mut Hashes, all
         // Gone, or not readable.
         if hash.len() > 1 {
             let size = about.len();
-            all.insert(name.to_vec(), Entry { size, hash });
+            let hash = hash.into();
+            all.insert(name.into(), Entry { size, hash });
         }
     }
 }
@@ -630,7 +648,7 @@ mod tests {
     fn entry(text: &str) -> Entry {
         Entry {
             size: text.len() as u64,
-            hash: text.into(),
+            hash: text.as_bytes().into(),
         }
     }
 
@@ -664,7 +682,9 @@ mod tests {
     #[test]
     fn below_is_the_name_and_what_is_in_it() {
         let names = ["a", "a-", "a/b", "a/b/c", "a0", "b"];
-        let table: Table = names.map(|name| (name.into(), entry("1"))).into();
+        let table: Table = names
+            .map(|name| (name.as_bytes().into(), entry("1")))
+            .into();
         let of = |name: &str| {
             let names = BTreeSet::from([name.into()]);
             let all: Vec<_> = below(&table, &names)
@@ -679,8 +699,11 @@ mod tests {
 
     #[test]
     fn a_table_comes_back_from_its_changes() {
-        let old = Table::from([(b"a".to_vec(), entry("1")), (b"b".to_vec(), entry("1"))]);
-        let new = Table::from([(b"b/c".to_vec(), entry("2")), (b"b".to_vec(), entry("2"))]);
+        let old = Table::from([(b"a"[..].into(), entry("1")), (b"b"[..].into(), entry("1"))]);
+        let new = Table::from([
+            (b"b/c"[..].into(), entry("2")),
+            (b"b"[..].into(), entry("2")),
+        ]);
         assert_eq!(read_table(&write_table(&new)).unwrap(), new);
         let path = std::env::temp_dir().join(format!("osmosis-base-{}", std::process::id()));
         let mut all = Base::load(path.clone());
@@ -700,7 +723,7 @@ mod tests {
         fs::write(&path, &data[..data.len() - 1]).unwrap();
         assert!(Base::load(path.clone()).table.is_empty());
         fs::remove_file(&path).unwrap();
-        let wrong = Table::from([(b"../a".to_vec(), entry("1"))]);
+        let wrong = Table::from([(b"../a"[..].into(), entry("1"))]);
         assert!(read_table(&write_table(&wrong)).is_err());
     }
 }
