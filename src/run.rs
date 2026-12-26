@@ -697,7 +697,8 @@ fn watch_once(
         client,
         due: HashMap::new(),
         rest: HashMap::new(),
-        files: vec![BTreeSet::new(); FOLDERS.len()],
+        rest_of_files: HashMap::new(),
+        files: vec![HashMap::new(); FOLDERS.len()],
         turn: String::new(),
         waiting: Arc::clone(&waiting),
     };
@@ -722,7 +723,10 @@ struct Worker {
     due: HashMap<Task, std::time::Instant>,
     /// Not before this time again: a file that changes all the time must not take all the power.
     rest: HashMap<Task, std::time::Instant>,
-    files: Vec<BTreeSet<Bytes>>,
+    /// Of each folder the files that changed, and when each of them is due: a large conversation that goes
+    /// on all the time must not hold up the others.
+    files: Vec<HashMap<Bytes, std::time::Instant>>,
+    rest_of_files: HashMap<(usize, Bytes), std::time::Instant>,
     turn: String,
     waiting: Waiting,
 }
@@ -764,12 +768,17 @@ impl Worker {
             let took = now.elapsed();
             let (shortest, longest) = match task {
                 Task::All => (60, 600),
-                Task::Folder(_) => (4, 30),
+                Task::Folder(_) => (1, 2),
                 Task::Unit(_) => (1, 8),
             };
             let [shortest, longest] = [shortest, longest].map(Duration::from_secs);
             let rest = (took * 8).clamp(shortest, longest);
             self.rest.insert(task.clone(), Instant::now() + rest);
+            if let Task::Folder(number) = task
+                && let Some(time) = self.files[number].values().min()
+            {
+                self.due.insert(task.clone(), *time);
+            }
             if task == Task::All {
                 self.due
                     .insert(Task::All, Instant::now() + Duration::from_secs(30 * 60));
@@ -832,8 +841,14 @@ impl Worker {
             self.plan(Task::Unit(name));
         }
         for (number, name) in changes.files {
-            self.files[number].insert(name);
-            self.plan(Task::Folder(number));
+            let now = std::time::Instant::now();
+            let of_file = self.rest_of_files.get(&(number, name.clone()));
+            let time = of_file.map_or(now, |time| now.max(*time));
+            self.files[number].entry(name).or_insert(time);
+            let task = Task::Folder(number);
+            let time = self.rest.get(&task).map_or(time, |rest| time.max(*rest));
+            let due = self.due.entry(task).or_insert(time);
+            *due = time.min(*due);
         }
     }
 
@@ -841,7 +856,7 @@ impl Worker {
         match task {
             Task::All => {
                 self.client.folders.clear();
-                self.files.iter_mut().for_each(BTreeSet::clear);
+                self.files.iter_mut().for_each(HashMap::clear);
                 let mut old = std::mem::take(&mut self.client.problems);
                 for folder in &FOLDERS {
                     self.client.one_folder(folder, None)?;
@@ -888,10 +903,22 @@ impl Worker {
                 Ok(())
             }
             Task::Folder(number) => {
-                let names = std::mem::take(&mut self.files[*number]);
+                let start = std::time::Instant::now();
+                let due = self.files[*number].extract_if(|_, time| *time <= start);
+                let names: BTreeSet<Bytes> = due.map(|(name, _)| name).collect();
                 let folder = &FOLDERS[*number];
                 self.client.problems.remove(&folder_key(folder));
-                self.client.one_folder(folder, Some(&names))
+                self.client.one_folder(folder, Some(&names))?;
+                let (now, long) = (std::time::Instant::now(), start.elapsed() * 8);
+                self.rest_of_files.retain(|_, time| *time > now);
+                for name in names {
+                    let size = self.client.size_of(folder, &name);
+                    let longest = if size < 2_000_000 { 4 } else { 30 };
+                    let [shortest, longest] = [4, longest].map(Duration::from_secs);
+                    let time = now + long.clamp(shortest, longest);
+                    self.rest_of_files.insert((*number, name), time);
+                }
+                Ok(())
             }
         }
     }
@@ -1472,6 +1499,14 @@ impl Client {
     }
 
     /// With `names` only these files, and those below them.
+    #[cfg(target_os = "linux")]
+    fn size_of(&self, folder: &Folder, name: &[u8]) -> u64 {
+        let known = self.folders.get(folder.name);
+        known
+            .and_then(|local| local.now.get(name))
+            .map_or(0, |entry| entry.size)
+    }
+
     fn folder(
         &mut self,
         folder: &'static Folder,
