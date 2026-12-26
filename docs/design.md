@@ -32,7 +32,6 @@ What does not fit:
    `.stignore`. A new build directory syncs until the next run.
 6. **A failure is silent.** It stopped on 2026-12-25 at 19:09 after four starts in five seconds and an empty
    panic log. Nothing said so. The cause is not known: its journal is on the host of the peti.
-7. **All or a list.** A project is on a computer or on a list that a person edits.
 
 What it does well, and the replacement must do too: it writes a new file next to the old one and renames it,
 it keeps replaced files for 30 days, it works again after days without a network, and it needs no server.
@@ -69,20 +68,11 @@ side is kept.
 - **Conversation of agy.** A copy through the backup function of SQLite, only while it is not open on the
   receiver. The longer one wins, as today.
 
-## Lazy projects
+## No lazy loading
 
-Each computer knows the list of all projects: name, size, last change, which computers have it. A project is
-**here** or **away**.
-
-- `tandem get <project>` brings it. A hook of the shell and the start of an agent do the same for a project
-  that is away. Its directory is there and empty except for a note.
-- `tandem drop <project>` removes it here, only after another computer that always runs has confirmed the same
-  state, hash by hash.
-- `main` keeps everything. A new computer gets the list at once, and small projects by itself.
-- Conversations are the same: the list at once, the last weeks by themselves, older ones when opened.
-
-Files that load one by one through a mounted file system are rejected: git and the searches of agents read each
-file, so a project would load completely anyway, slowly, and not without a network.
+Each computer has all projects completely. Decided on 2026-12-26: with a project that loads when it is needed,
+a search through `~/dev` either finds nothing in it, or stops until all of it has loaded. All of `~/dev` without
+builds is about 32 GB.
 
 ## Safety
 
@@ -91,7 +81,7 @@ file, so a project would load completely anyway, slowly, and not without a netwo
 - New files are written to a temporary directory on the same disk, checked by hash, and renamed.
 - What a write replaces or deletes stays for 30 days, and `tandem undo <project>` brings it back.
 - If a plan deletes more than half of a project or empties it, it stops and asks.
-- A project directory that disappeared is **away**, never "all files deleted".
+- A project directory that disappeared is a question, never "all files deleted".
 - `tandem status` and pytty show a peer that did not answer for an hour and each stopped project. A crash is
   a message too: silence is never good news.
 
@@ -109,8 +99,7 @@ file, so a project would load completely anyway, slowly, and not without a netwo
    before Syncthing can go.
 2. Two-way for one project that a person names. Syncthing leaves that project out.
 3. Conversations of Claude and Codex.
-4. `get`, `drop` and the list.
-5. agy, then Syncthing off. `peti-sync move` uses tandem.
+4. agy, then Syncthing off. `peti-sync move` uses tandem.
 
 At each step the way back is to give the project to Syncthing again. The two never have the same project.
 
