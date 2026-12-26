@@ -75,7 +75,8 @@ rules. The names here are examples:
 
 ```toml
 [groups]
-full = ["main", "full-2", "full-3"] # always on, in different datacenters
+full = ["main"]            # everything, and agents run there
+data = ["data-1", "data-2"] # everything, but nothing runs there; in other datacenters
 mac = ["mmm"]
 linux = ["x"]
 
@@ -85,30 +86,37 @@ linux = ["x"]
 "*" = ["mac", "linux"] # all the rest
 ```
 
-- `full` has everything, always, and needs no rule. The rules are for the other computers.
+- `full` and `data` have everything, always, and need no rule. The rules are for the other computers.
 - The longest directory that fits wins. A computer that is not in the rule never gets the files, only the
   rule.
 - A project that is moved to another directory follows the rule of the new one. A computer that is no longer in
   it removes its copy only when each computer in the new rule has confirmed the same state, and the copy stays
   among the replaced files for 30 days.
 - A new computer is added to a group and gets the directories of that group.
-- Laptops need not be awake at the same time: a computer of `full` has it in between.
+- Laptops need not be awake at the same time: `main` or a data computer has it in between.
 - What a computer has, it has completely. There is no lazy loading: a search through `~/dev` would find
   nothing in a missing project, or stop until all of it has loaded.
-- Conversations go with their project: those of `~/dev/mac` go to the Macs and to `full`.
+- Conversations go with their project: those of `~/dev/mac` go to the Macs, to `full` and to `data`.
 
 ## When `main` is lost
 
 Decided on 2026-12-26: a few computers in different datacenters have everything, so that any of them can take
-the place of `main`.
+the place of `main`. Most of them are **data computers**: they only have the data and run no agents.
 
+- A data computer has only tandem: no PyTTY, no agents, no tokens of `tokenhub`, no builds. It needs a disk and
+  little else, so it is cheap, and there is little to break into. It never runs anything from a project, also
+  no git hooks.
+- It has no working copies that a person edits, so it never makes a change of its own and never a conflict. It
+  passes on what the others have.
+- After the loss of `main`, a new computer gets the peti recipe and copies all data from a data computer.
+  Until then the laptops go on with the data computers.
 - They are equal: no computer is the only one that takes changes. A laptop talks to each one that it reaches,
   so nothing has to be switched over when one is gone.
-- A project shows on how many computers of `full` its newest state is. What only one computer has is not safe
+- A project shows on how many computers of `full` and `data` its newest state is. What only one computer has is not safe
   yet, and the status says so.
-- A new computer of `full` copies everything from the others and counts only when it has compared all of it.
-- **A copy is not a backup.** A deletion or a broken file goes to all of them within seconds. So each computer
-  of `full` also keeps the earlier states by itself: 30 days, and no computer can delete those of another one.
+- A new one copies everything from the others and counts only when it has compared all of it.
+- **A copy is not a backup.** A deletion or a broken file goes to all of them within seconds. So each one
+  also keeps the earlier states by itself: 30 days, and no computer can delete those of another one.
 - Each one has all code, conversations and what else is in `~/dev`, also secrets in it. So: encrypted disks, no
   open port except in the tailnet, and a login of its own.
 - The sync has files, not running programs. The terminals and agents on `main` are gone with it; their
