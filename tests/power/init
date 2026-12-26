@@ -1,0 +1,6 @@
+#!/bin/sh
+export PATH=/usr/bin:/bin:/sbin:/usr/sbin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev; mount -t tmpfs tmp /tmp
+modprobe -a virtio_pci virtio_blk ext4 9pnet_virtio 9p 2>/dev/null
+mkdir -p /disk /b; mount -t ext4 /dev/vda /disk || echo "NO DISK" > /dev/ttyS0; mount -t ext4 -o sync,dirsync /dev/vdb /b || echo "NO B" > /dev/ttyS0
+python3 /guest.py > /dev/ttyS0 2>&1; echo "PY END" > /dev/ttyS0; sleep 5; echo o > /proc/sysrq-trigger; sleep 5

@@ -1,3 +1,15 @@
+/// Gives the memory back that a full run took. Only glibc keeps it.
+pub fn trim() {
+    #[cfg(target_env = "gnu")]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(keep: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: it touches only memory that is free.
+        unsafe { malloc_trim(0) };
+    }
+}
+
 pub mod apply;
 pub mod board;
 pub mod compare;

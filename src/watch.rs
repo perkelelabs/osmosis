@@ -18,7 +18,7 @@ use crate::sync::{Kind, pack, unpack};
 /// So long it waits for a `git init` that has begun. A broken repository has no end.
 const EARLY: Duration = Duration::from_secs(20);
 /// Changes come in groups: one answer for a whole one.
-const QUIET: Duration = Duration::from_millis(700);
+const QUIET: Duration = Duration::from_millis(250);
 const LONGEST: Duration = Duration::from_secs(4);
 /// Below a conversation of agy that is older, only its first directory is watched: they have many.
 const RECENT: Duration = Duration::from_secs(14 * 24 * 60 * 60);

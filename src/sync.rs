@@ -307,8 +307,7 @@ fn is_ref(name: &[u8]) -> bool {
 
 impl Snapshot {
     pub fn hash(&self) -> String {
-        let sum = Sha256::digest(self.write());
-        sum.iter().map(|byte| format!("{byte:02x}")).collect()
+        hash(&self.write())
     }
 
     pub fn write(&self) -> Bytes {
@@ -406,6 +405,12 @@ pub fn is_own(name: &[u8]) -> bool {
         }
         None => name == b"exclude" || name == SHALLOW,
     }
+}
+
+/// Of a snapshot as it was written.
+pub fn hash(data: &[u8]) -> String {
+    let sum = Sha256::digest(data);
+    sum.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Parts of any content, one after the other.

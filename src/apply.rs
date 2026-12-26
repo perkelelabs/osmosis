@@ -220,7 +220,32 @@ pub fn take(
         fs::remove_file(&marker).map_err(at(&marker))?;
     }
     done?;
-    replace(&got(place, name), mark)
+    flush(place);
+    replace_sure(&got(place, name), mark)
+}
+
+/// Waits until all that was written is on the disk. Without it the notes of what both computers have could
+/// be there after a power cut and the files not: then the old files would look like new work.
+pub fn flush(place: &Place) {
+    #[cfg(target_os = "linux")]
+    for dir in [&place.root, &place.state] {
+        unsafe extern "C" {
+            fn syncfs(file: std::ffi::c_int) -> std::ffi::c_int;
+        }
+        if let Ok(dir) = fs::File::open(dir) {
+            // SAFETY: the file is open for the time of the call.
+            unsafe { syncfs(std::os::fd::AsRawFd::as_raw_fd(&dir)) };
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = place;
+        unsafe extern "C" {
+            fn sync();
+        }
+        // SAFETY: it takes and gives nothing.
+        unsafe { sync() };
+    }
 }
 
 /// The mark of what came last, when all of it is here.
@@ -355,6 +380,81 @@ fn shallow(project: &Path, old: &Snapshot, target: &Snapshot) -> Result<(), Stri
     }
 }
 
+/// Does the error say that git lost a part of the repository? After a power cut its newest files can be empty.
+pub fn is_broken(error: &str) -> bool {
+    const SIGNS: [&str; 7] = [
+        " is empty",
+        "loose object",
+        "bad object",
+        "unable to read",
+        "Could not read",
+        "missing ",
+        "objects are not complete",
+    ];
+    SIGNS.iter().any(|sign| error.contains(sign))
+}
+
+/// All commits of a project, to repair it on the other computer.
+pub fn whole(place: &Place, name: &[u8]) -> Result<(Snapshot, Vec<Item>), String> {
+    let now = place.snapshot(name)?;
+    let items = objects(place, name, &now, &Snapshot::default())?;
+    Ok((now, items.into_iter().collect()))
+}
+
+/// Puts the objects of the other computer in the place of those that are lost. A branch with a commit that
+/// nobody has any more goes back to the one of the other computer. The files of the project stay as they are.
+pub fn heal(place: &Place, name: &[u8], items: &[Item], other: &Snapshot) -> Result<(), String> {
+    let layout = place.layout(name)?;
+    let project = place.path(name)?;
+    let git = Git::open(&project);
+    let objects = layout.common.join("objects");
+    for dir in fs::read_dir(&objects).map_err(at(&objects))?.flatten() {
+        if dir.file_name().len() == 2 {
+            for file in fs::read_dir(dir.path()).into_iter().flatten().flatten() {
+                if file.metadata().is_ok_and(|about| about.len() == 0) {
+                    let _ = fs::remove_file(file.path());
+                }
+            }
+        }
+    }
+    let pack = items.iter().find(|item| item.kind == OBJECTS);
+    let pack = pack.map(|item| stock::whole(&place.state, name, item));
+    let done = index(&git, pack.transpose()?.as_deref());
+    let _ = fs::remove_dir_all(stock::dir(&place.state, name));
+    done?;
+    let known: Vec<_> = other
+        .refs
+        .values()
+        .map(|id| format!("^{}", shown(id)))
+        .collect();
+    let refs = git.line(&[
+        "for-each-ref",
+        "--format=%(objectname) %(refname)",
+        "refs/heads",
+        "refs/tags",
+    ])?;
+    for (commit, branch) in refs.lines().filter_map(|line| line.split_once(' ')) {
+        let mut check = vec!["rev-list", "--objects", "--quiet", commit];
+        check.extend(known.iter().map(String::as_str));
+        if git.run(&check, None).is_ok() {
+            continue;
+        }
+        let Some(theirs) = other.refs.get(branch.as_bytes()) else {
+            return Err(format!(
+                "a commit of {branch} is lost, and the other computer has no {branch}"
+            ));
+        };
+        git.run(&["update-ref", branch, &shown(theirs)], None)?;
+        eprintln!(
+            "osmosis: {}: the last commit of {branch} was lost, its files are there",
+            shown(name)
+        );
+    }
+    set_index(&git, &["reset", "-q"])?;
+    flush(place);
+    Ok(())
+}
+
 fn index(git: &Git, objects: Option<&Path>) -> Result<(), String> {
     let Some(path) = objects else {
         return Ok(());
@@ -379,6 +479,19 @@ pub fn replace(path: &Path, content: &[u8]) -> Result<(), String> {
     fs::write(&new, content).map_err(at(&new))?;
     private(&new)?;
     fs::rename(&new, path).map_err(at(path))
+}
+
+/// As `replace`, and it is on the disk at the end: a power cut does not bring the old one back.
+pub fn replace_sure(path: &Path, content: &[u8]) -> Result<(), String> {
+    let dir = path.parent().unwrap_or(path);
+    fs::create_dir_all(dir).map_err(at(dir))?;
+    let new = path.with_extension(format!("{}.new", std::process::id()));
+    fs::write(&new, content).map_err(at(&new))?;
+    private(&new)?;
+    let sync = |path: &Path| fs::File::open(path).and_then(|file| file.sync_all());
+    sync(&new).map_err(at(&new))?;
+    fs::rename(&new, path).map_err(at(path))?;
+    sync(dir).map_err(at(dir))
 }
 
 pub fn free(dir: &Path) -> Result<(), String> {
@@ -589,6 +702,10 @@ fn apply(
         while let Some(each) = dir.filter(|each| *each != project && fs::remove_dir(each).is_ok()) {
             dir = each.parent();
         }
+    }
+    // First the content, then the names: a power cut in between must not leave empty files.
+    if !ready.is_empty() {
+        flush(place);
     }
     let mut placed = BTreeMap::new();
     for (name, part) in ready {
@@ -997,7 +1114,9 @@ mod exchange {
 
     /// Only when there is nothing at `to`.
     pub fn put_back(from: &Path, to: &Path) -> bool {
+        // Some file systems, such as 9p, cannot do it in one step.
         rename(from, to, NO_REPLACE)
+            || std::fs::symlink_metadata(to).is_err() && std::fs::rename(from, to).is_ok()
     }
 }
 

@@ -12,9 +12,9 @@ use osmosis::board::{Board, Event, Lane};
 use osmosis::compare::Bytes;
 use osmosis::folder::{self, Entry, FOLDERS, Folder, Local, PART, Step, Table};
 use osmosis::link::{self, Failed, Link, VERSION};
-use osmosis::project::{LATER, Place, Seen};
+use osmosis::project::{LATER, Place, Unit};
 use osmosis::stock::{self, Item as Content};
-use osmosis::sync::{Kind, Plan, Sent, Snapshot, Use, Why, is_safe, pack, plan, unpack};
+use osmosis::sync::{Kind, Plan, Sent, Snapshot, Use, Why, hash, is_safe, pack, plan, unpack};
 
 use crate::text;
 
@@ -109,6 +109,10 @@ pub fn serve() -> Result<ExitCode, String> {
             Err(error) => pack(&[b"error", error.as_bytes()]),
         };
         link::send(&mut output, &answer, false).map_err(error)?;
+        if answer.len() > 100_000 {
+            drop((question, answer));
+            osmosis::trim();
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -133,6 +137,11 @@ impl Server {
                     .extend(names.into_iter().map(<[u8]>::to_vec));
                 Ok(id.into_bytes())
             }
+            (b"flush", []) => {
+                apply::flush(place);
+                Ok(Bytes::new())
+            }
+            (b"boot", []) => Ok(boot()),
             (b"units", []) => {
                 let units = place.units()?;
                 let mut out = Vec::new();
@@ -159,6 +168,18 @@ impl Server {
                 let out = stock::write(&items);
                 self.given.insert(name.to_vec(), items);
                 Ok(out)
+            }
+            (b"whole", [name]) => {
+                let _lock = apply::lock(&place.state, name, false)?;
+                let (now, items) = apply::whole(place, name)?;
+                let out = pack(&[&now.write(), &stock::write(&items)]);
+                self.given.insert(name.to_vec(), items);
+                Ok(out)
+            }
+            (b"heal", [name, items, other]) => {
+                let _lock = apply::lock(&place.state, name, false)?;
+                apply::heal(place, name, &stock::read(items)?, &Snapshot::read(other)?)?;
+                Ok(Bytes::new())
             }
             (b"pieces", [name, wanted @ ..]) => {
                 let items = self.given.get(*name).ok_or("a wrong question")?;
@@ -303,10 +324,10 @@ struct Item {
 }
 
 impl Item {
-    fn of(seen: &Seen) -> Self {
+    fn of(seen: &Unit) -> Self {
         Self {
-            hash: seen.snapshot.hash().into_bytes(),
-            is_worktree: seen.snapshot.kind == Kind::Worktree,
+            hash: seen.hash.clone().into_bytes(),
+            is_worktree: seen.kind == Kind::Worktree,
             error: Bytes::new(),
             notes: seen.notes.clone(),
         }
@@ -335,6 +356,10 @@ struct Client {
     is_timer: bool,
     is_dry: bool,
     folders: HashMap<&'static str, Local>,
+    /// One of the computers was started again since the last run.
+    is_unsure: bool,
+    /// Projects that were repaired: not again and again.
+    healed: BTreeSet<Bytes>,
     /// By what they are about.
     problems: BTreeMap<Bytes, Vec<String>>,
     /// Others see there what is done, in this lane of it.
@@ -780,6 +805,7 @@ impl Worker {
                 self.due.insert(task.clone(), *time);
             }
             if task == Task::All {
+                osmosis::trim();
                 self.due
                     .insert(Task::All, Instant::now() + Duration::from_secs(30 * 60));
                 forget(&state);
@@ -858,9 +884,7 @@ impl Worker {
                 self.client.folders.clear();
                 self.files.iter_mut().for_each(HashMap::clear);
                 let mut old = std::mem::take(&mut self.client.problems);
-                for folder in &FOLDERS {
-                    self.client.one_folder(folder, None)?;
-                }
+                self.client.all_folders()?;
                 self.client.show("all projects".into());
                 let names = self.client.different();
                 self.client.shown(String::new(), None);
@@ -922,6 +946,11 @@ impl Worker {
             }
         }
     }
+}
+
+/// Another one after each start of the computer.
+fn boot() -> Bytes {
+    fs::read("/proc/sys/kernel/random/boot_id").unwrap_or_default()
 }
 
 fn age(path: &Path) -> Option<u64> {
@@ -1074,6 +1103,8 @@ impl Client {
             is_timer: what.is_timer,
             is_dry: what.is_dry,
             folders: HashMap::new(),
+            is_unsure: false,
+            healed: BTreeSet::new(),
             problems: BTreeMap::new(),
             board,
             lane,
@@ -1084,9 +1115,7 @@ impl Client {
     fn run(&mut self, what: &What) -> Result<(), Failed> {
         // Small and urgent: agents go on with them on the other computer.
         if what.conversations {
-            for folder in &FOLDERS {
-                self.one_folder(folder, None)?;
-            }
+            self.all_folders()?;
         }
         let mut names = Vec::new();
         for name in &what.names {
@@ -1158,7 +1187,23 @@ impl Client {
     /// `is_found`: nobody asked for this project, so it need not be there.
     fn one(&mut self, name: &[u8], choice: Option<Use>, is_found: bool) -> Result<(), Failed> {
         self.show(text(name));
-        let done = self.project(name, choice);
+        let mut done = self.project(name, choice);
+        if let Err(Failed::Here(error)) = &done
+            && !self.is_dry
+            && apply::is_broken(error)
+            && self.healed.insert(name.to_vec())
+        {
+            let is_here = error.starts_with("here: ");
+            done = match self.heal(name, is_here) {
+                Ok(()) => self.project(name, choice),
+                Err(Failed::Here(more)) if more == TOO_MUCH => {
+                    self.healed.remove(name);
+                    Err(Failed::Here(more))
+                }
+                Err(Failed::Here(more)) => Err(Failed::Here(format!("{error}. No repair: {more}"))),
+                Err(away) => Err(away),
+            };
+        }
         let what = done.as_ref().ok().filter(|done| **done != "the same");
         self.shown(text(name), what.copied());
         match done {
@@ -1167,6 +1212,48 @@ impl Client {
             Ok(done) => println!("{}: {done}", text(name)),
             Err(Failed::Here(error)) => self.problem(name, &error),
             Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    /// The other computer has what a power cut took from the repository.
+    fn heal(&mut self, name: &[u8], is_here: bool) -> Result<(), Failed> {
+        let mine = Failed::Here;
+        let _lock = apply::lock(&self.place.state, name, false).map_err(mine)?;
+        if is_here {
+            let answer = self.link.ask(&[b"whole", name]).map_err(theirs)?;
+            let parts = unpack(&answer).map_err(mine)?;
+            let [other, items] = parts[..] else {
+                return Err(mine("the data is cut off".into()));
+            };
+            let items = stock::read(items).map_err(mine)?;
+            self.bring(name, &items)?;
+            let other = Snapshot::read(other).map_err(mine)?;
+            apply::heal(&self.place, name, &items, &other).map_err(mine)?;
+            self.link.ask(&[b"given", name]).map_err(theirs)?;
+        } else {
+            let (now, items) = apply::whole(&self.place, name).map_err(mine)?;
+            self.send(name, &items)?;
+            let question = [&b"heal"[..], name, &stock::write(&items), &now.write()];
+            self.link.ask(&question).map_err(theirs)?;
+            apply::forget(&self.place, name);
+        }
+        println!("{}: repaired with the other computer", text(name));
+        Ok(())
+    }
+
+    fn all_folders(&mut self) -> Result<(), Failed> {
+        let path = self.place.state.join("boots");
+        let there = self.link.ask(&[b"boot"])?;
+        let boots = [boot(), there].concat();
+        let last = fs::read(&path).unwrap_or_default();
+        self.is_unsure = last != boots;
+        for folder in &FOLDERS {
+            self.one_folder(folder, None)?;
+        }
+        self.is_unsure = false;
+        if last != boots && !self.is_dry {
+            apply::replace(&path, &boots).map_err(Failed::Here)?;
         }
         Ok(())
     }
@@ -1208,6 +1295,13 @@ impl Client {
             .join(apply::name_of(name))
     }
 
+    /// Before a note that both have the same.
+    fn flush(&mut self) -> Result<(), Failed> {
+        self.link.start(&[b"flush"])?;
+        apply::flush(&self.place);
+        self.link.answer().map(|_| ())
+    }
+
     fn save_base(&self, name: &[u8], base: &Snapshot) -> Result<(), String> {
         let path = self.base_path(name);
         if base.kind == Kind::Absent {
@@ -1218,7 +1312,7 @@ impl Client {
         if fs::read(&path).is_ok_and(|old| old == data) {
             return Ok(());
         }
-        apply::replace(&path, &data)
+        apply::replace_sure(&path, &data)
     }
 
     fn base(&self, name: &[u8]) -> Option<Snapshot> {
@@ -1239,16 +1333,18 @@ impl Client {
             others.insert(name, item);
         }
         let mut names: BTreeSet<_> = here.keys().chain(others.keys()).cloned().collect();
+        let mut known = HashMap::new();
         let bases = self.base_path(b"").with_file_name("");
         for entry in fs::read_dir(bases).into_iter().flatten().flatten() {
             let data = fs::read(entry.path()).unwrap_or_default();
-            if let Ok([name, _]) = unpack(&data).as_deref() {
+            if let Ok([name, base]) = unpack(&data).as_deref() {
                 names.insert(name.to_vec());
+                known.insert(name.to_vec(), hash(base));
             }
         }
         names.retain(|name| !self.is_left_out(name));
 
-        let mut different = Vec::new();
+        let (mut different, mut same) = (Vec::new(), Vec::new());
         for name in names {
             let (a, b) = (here.get(&name), others.get(&name));
             let mut errors = Vec::new();
@@ -1273,19 +1369,28 @@ impl Client {
                 }
             }
             if let (Some(a), Some(b)) = (a, b)
-                && a.snapshot.hash().as_bytes() == b.hash
+                && a.hash.as_bytes() == b.hash
             {
-                if self.is_dry {
-                    continue;
+                if known.get(&name) != Some(&a.hash) {
+                    same.push((name, a.hash.clone()));
                 }
-                let saved = self.save_base(&name, &a.snapshot);
-                saved.map_err(Failed::Here)?;
                 continue;
             }
-            let is_worktree = a.is_some_and(|a| a.snapshot.kind == Kind::Worktree)
-                || b.is_some_and(|b| b.is_worktree);
-            let count = a.map_or(0, |a| a.snapshot.files.len());
+            let is_worktree =
+                a.is_some_and(|a| a.kind == Kind::Worktree) || b.is_some_and(|b| b.is_worktree);
+            let count = a.map_or(0, |a| a.count);
             different.push((is_worktree, count, name));
+        }
+        if !self.is_dry && !same.is_empty() {
+            self.flush()?;
+            for (name, hash) in same {
+                // Else it changed meanwhile, and is looked at again.
+                if let Ok(now) = self.place.snapshot(&name)
+                    && now.hash() == hash
+                {
+                    self.save_base(&name, &now).map_err(Failed::Here)?;
+                }
+            }
         }
         Ok(different)
     }
@@ -1332,7 +1437,10 @@ impl Client {
         let target = match plan(base.as_ref(), &here, &there, choice) {
             Plan::Same => {
                 if !self.is_dry {
-                    self.save_base(name, &here).map_err(mine)?;
+                    if base.as_ref() != Some(&here) {
+                        self.flush()?;
+                        self.save_base(name, &here).map_err(mine)?;
+                    }
                     let _ = fs::remove_file(&sent_path);
                 }
                 return Ok("the same");
@@ -1388,19 +1496,20 @@ impl Client {
             self.send(name, &items)?;
             let items = stock::write(&items);
             let hash = there.hash();
-            apply::replace(&sent_path, &sent.write()).map_err(mine)?;
+            apply::replace_sure(&sent_path, &sent.write()).map_err(mine)?;
             let question = [b"take", name, hash.as_bytes(), &state, &items, &mark];
             self.link.ask(&question).map_err(theirs)?;
             apply::forget(&self.place, name);
         }
         if let Some(items) = &from_there {
-            apply::replace(&sent_path, &sent.write()).map_err(mine)?;
+            apply::replace_sure(&sent_path, &sent.write()).map_err(mine)?;
             let done = apply::take(&self.place, name, &here.hash(), &target, items, &mark);
             done.map_err(|error| mine(format!("here: {error}")))?;
             if items.iter().any(|item| item.kind == stock::OBJECTS) {
                 self.link.ask(&[b"given", name]).map_err(theirs)?;
             }
         }
+        self.flush()?;
         self.save_base(name, &target).map_err(mine)?;
         let _ = fs::remove_file(&sent_path);
         Ok(match (from_there.is_some(), there != *target) {
@@ -1573,7 +1682,14 @@ impl Client {
         for name in &names {
             let (a, b) = (local.now.get(name).cloned(), there.get(name));
             let was = local.base.table.get(name);
-            match folder::step(was, a.as_ref(), b, folder.deletes) {
+            let step = match folder::step(was, a.as_ref(), b, folder.deletes) {
+                // The end of a file can be lost in a power cut: that is not new work.
+                Step::Take | Step::Give if self.is_unsure && a.is_some() && b.is_some() => {
+                    Step::Both
+                }
+                step => step,
+            };
+            match step {
                 Step::Same if was == a.as_ref() => {}
                 Step::Same => done(&mut new, name, a.as_ref()),
                 Step::Leave => {}

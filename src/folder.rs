@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::apply::{self, inside, name_of, private, replace};
 use crate::compare::Bytes;
-use crate::project::{Hashes, LARGEST, at, os, shown};
+use crate::project::{Hashes, LARGEST, at, os, shown, started};
 use crate::scan::missing;
 use crate::sync::{is_inside, pack, unpack};
 
@@ -295,6 +295,12 @@ impl Local {
         let parts = unpack(&data).unwrap_or_default();
         let mut hashes = Hashes::read(&parts);
         let mut now = Table::new();
+        let boots = state.join(format!("{}.boot", folder.name));
+        let boot = fs::read("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+        let is_new = fs::read(&boots).unwrap_or_default() != boot;
+        if is_new && root.exists() {
+            mend(&root);
+        }
         if root.exists() {
             walk(&root, &Bytes::new(), &mut hashes, &mut now)?;
         }
@@ -302,6 +308,9 @@ impl Local {
             let mut parts = Vec::new();
             hashes.write(&mut parts);
             replace(&cache, &pack(&parts))?;
+        }
+        if is_new {
+            replace(&boots, &boot)?;
         }
         Ok(Self {
             root,
@@ -366,6 +375,7 @@ impl Local {
         let (kind, content) = read(&path, entry.size)?;
         let mut size = 0;
         let mut known: &[u8] = &[];
+        let mut is_there = false;
         if let Some((there, rest)) = blocks.split_first()
             && let Some((length, hashes)) = rest.split_first_chunk()
             && *there == kind
@@ -373,8 +383,10 @@ impl Local {
         {
             size = usize::try_from(u64::from_be_bytes(*length)).unwrap_or(usize::MAX);
             known = hashes;
+            is_there = true;
         }
-        let mut is_start = size <= content.len() && size > 0;
+        // An empty file is the start of each one.
+        let mut is_start = is_there && size <= content.len();
         let mut pieces: Vec<([u8; 8], &[u8])> = Vec::new();
         for (number, block) in content.chunks(BLOCK).enumerate() {
             let from = number * BLOCK;
@@ -537,6 +549,36 @@ fn read(path: &Path, size: u64) -> Result<(u8, Bytes), String> {
         .read_to_end(&mut content)
         .map_err(at(path))?;
     Ok((kind, content))
+}
+
+/// After a power cut the end of a file that was written last can be only zeros. No line of a conversation has
+/// them. Without them the file is the start of the one on the other computer, which has the rest.
+fn mend(dir: &Path) {
+    let (end, day) = (started(), 24 * 60 * 60);
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let (path, Ok(about)) = (entry.path(), entry.metadata()) else {
+            continue;
+        };
+        if about.is_dir() {
+            mend(&path);
+        } else if about.is_file()
+            && (end - day..=end).contains(&about.mtime())
+            && path.extension().is_some_and(|kind| kind == "jsonl")
+            && let Ok(content) = fs::read(&path)
+        {
+            let size = content
+                .iter()
+                .rposition(|byte| *byte != 0)
+                .map_or(0, |last| last + 1);
+            if size < content.len()
+                && let Ok(file) = fs::OpenOptions::new().write(true).open(&path)
+            {
+                let time = about.modified();
+                let _ = file.set_len(size as u64);
+                let _ = time.and_then(|time| file.set_modified(time));
+            }
+        }
+    }
 }
 
 fn walk(root: &Path, below: &[u8], hashes: &mut Hashes, all: &mut Table) -> Result<(), String> {

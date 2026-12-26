@@ -56,8 +56,11 @@ deletes stays on the other one, because the agents remove old ones by themselves
 - A file that git ignores on one side and not on the other is never written over. It says which one to move or remove.
 - A file that is written many times a second holds up its project until it rests. Let git ignore such logs.
 - `nothing_is_lost_when_it_is_killed_all_the_time` in `tests/sync.rs` writes on both sides while the sync is killed.
-  `OSMOSIS_TORTURE=45 OSMOSIS_SEEDS=8 OSMOSIS_FIRST_SEED=100` runs it longer and with other numbers. It kills
-  programs, not the power.
+  `OSMOSIS_TORTURE=45 OSMOSIS_SEEDS=8 OSMOSIS_FIRST_SEED=100` runs it longer and with other numbers. `tests/power/run.sh`
+  does it with the power: it kills a virtual machine.
+- A power cut: what both have is noted only when it is on both disks, and content is on the disk before it gets its
+  name. A conversation whose end is lost gets it from the other computer. Empty objects and old locks of git, which
+  it leaves behind by itself, are repaired with the objects of the other computer.
 - A new project that was cut off in the middle starts again. It never looks like a whole one.
 - It stops before the disk is full, with 1 GB left.
 - Nothing that a project names (hooks, filters) runs.

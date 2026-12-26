@@ -1,0 +1,3 @@
+FROM docker.io/library/alpine:latest
+RUN apk add -q qemu-system-x86_64 linux-virt e2fsprogs python3 cpio zstd kmod && mkdir /r && apk --root /r --initdb --keys-dir /etc/apk/keys --repositories-file /etc/apk/repositories add -q alpine-baselayout busybox git python3 kmod \
+ && k=$(ls /lib/modules) && mkdir -p /r/lib/modules && cp -r /lib/modules/$k /r/lib/modules/ && rm -rf /r/lib/modules/$k/kernel/drivers/net /r/lib/modules/$k/kernel/drivers/gpu /r/lib/modules/$k/kernel/sound && depmod -b /r $k

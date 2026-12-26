@@ -76,6 +76,29 @@ pub struct Seen {
     pub notes: Vec<Bytes>,
 }
 
+/// A project in the list of all. Without its files: those of all projects take much memory.
+pub struct Unit {
+    /// Of its snapshot.
+    pub hash: String,
+    pub kind: Kind,
+    /// Of files.
+    pub count: usize,
+    nested: Vec<Bytes>,
+    pub notes: Vec<Bytes>,
+}
+
+impl Unit {
+    fn of(seen: Seen) -> Self {
+        Self {
+            hash: seen.snapshot.hash(),
+            kind: seen.snapshot.kind,
+            count: seen.snapshot.files.len(),
+            nested: seen.nested,
+            notes: seen.notes,
+        }
+    }
+}
+
 /// Size, times, inode and mode: another content has another one of these.
 type Stat = [u8; 40];
 
@@ -135,6 +158,19 @@ impl Hashes {
     pub(crate) fn is_changed(&self, count: usize) -> bool {
         !self.old.is_empty() || self.new.len() != count
     }
+}
+
+/// When the computer was started, in seconds. 0 when nobody knows.
+pub(crate) fn started() -> i64 {
+    let all = fs::read_to_string("/proc/stat").unwrap_or_default();
+    let line = all.lines().find_map(|line| line.strip_prefix("btime "));
+    line.and_then(|time| time.parse().ok()).unwrap_or(0)
+}
+
+/// Removes the lock of a program that ended with a power cut: it is older than the start of the computer.
+pub(crate) fn is_left(lock: &Path) -> bool {
+    let about = fs::symlink_metadata(lock);
+    about.is_ok_and(|about| about.mtime() < started() - 1) && fs::remove_file(lock).is_ok()
 }
 
 fn seconds() -> i64 {
@@ -275,8 +311,11 @@ impl Place {
                 Ok(seen)
             }
             Kind::Project | Kind::Worktree => {
-                let busy = BUSY.iter().find(|name| layout.dir.join(name).exists());
-                if let Some(name) = busy {
+                let is_busy = |name: &&&str| {
+                    let path = layout.dir.join(name);
+                    path.exists() && !(name.ends_with(".lock") && is_left(&path))
+                };
+                if let Some(name) = BUSY.iter().find(is_busy) {
                     return Err(format!("{LATER}git is not done here: {name}"));
                 }
                 if let [state, snapshot, nested, notes, ignored, ..] = &parts[..]
@@ -331,7 +370,7 @@ impl Place {
     }
 
     /// All that is synced: projects, and the files that are in none by their first directory.
-    pub fn units(&self) -> Result<BTreeMap<Bytes, Result<Seen, String>>, String> {
+    pub fn units(&self) -> Result<BTreeMap<Bytes, Result<Unit, String>>, String> {
         // An unreadable root must not look like an empty one.
         fs::read_dir(&self.root).map_err(at(&self.root))?;
         let mut names = BTreeSet::from([ROOT.to_vec()]);
@@ -346,7 +385,7 @@ impl Place {
                         loop {
                             let next = left.lock().unwrap().next();
                             let Some(name) = next else { break };
-                            let seen = self.read(&name);
+                            let seen = self.read(&name).map(Unit::of);
                             done.lock().unwrap().push((name, seen));
                         }
                     });
@@ -360,7 +399,7 @@ impl Place {
                         names.insert(inner);
                     }
                 }
-                if !matches!(&seen, Ok(seen) if seen.snapshot.kind == Kind::Absent) {
+                if !matches!(&seen, Ok(seen) if seen.kind == Kind::Absent) {
                     all.insert(name, seen);
                 }
             }
