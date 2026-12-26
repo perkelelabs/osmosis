@@ -1,7 +1,12 @@
 pub mod apply;
 pub mod compare;
+pub mod folder;
+pub mod link;
+pub mod project;
 pub mod scan;
 pub mod sync;
+#[cfg(target_os = "linux")]
+pub mod watch;
 
 use std::ffi::OsStr;
 use std::fs;
@@ -18,6 +23,27 @@ pub const LARGE: u64 = 20 * 1024 * 1024;
 const DEPTH: usize = 6;
 /// Never the place of a project of the user.
 const SKIPPED: [&str; 5] = ["node_modules", "target", ".venv", "venv", ".cache"];
+/// Never synced, unless git tracks it: a build makes them again, and they fit one computer only.
+const JUNK: [&str; 18] = [
+    "target",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".cache",
+    ".next",
+    ".turbo",
+    ".gradle",
+    ".zig-cache",
+    "zig-out",
+    "DerivedData",
+    ".terraform",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".DS_Store",
+    ".stfolder",
+];
 
 #[derive(Debug, PartialEq)]
 pub enum Kept {

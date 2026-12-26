@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use sha2::{Digest, Sha256};
 
 use crate::compare::{Bytes, File, Kind, State, Unit};
-use crate::{Git, SKIPPED};
+use crate::{Git, JUNK};
 
 /// Of Syncthing, for itself.
 const SYNCTHING: [&str; 3] = [".stfolder", ".stversions", ".stignore"];
@@ -84,7 +84,7 @@ fn walk(root: &Path, dir: &Path, state: &mut State, projects: &mut Vec<PathBuf>)
             continue;
         };
         if about.is_dir() {
-            if !is(&SKIPPED) && !is(&SYNCTHING) {
+            if !is(&JUNK) && !is(&SYNCTHING) {
                 dirs.push(path);
             }
         } else if !is(&SYNCTHING) {
@@ -183,7 +183,7 @@ fn project(path: &Path) -> Result<Unit, String> {
     let secrets = secrets.split(|byte| *byte == 0).filter(|name| {
         !name
             .split(|byte| *byte == b'/')
-            .any(|part| SKIPPED.iter().any(|each| part == each.as_bytes()))
+            .any(|part| JUNK.iter().any(|each| part == each.as_bytes()))
     });
     for name in changed.chain(secrets).filter(|name| !name.is_empty()) {
         match fs::symlink_metadata(path.join(OsStr::from_bytes(name))) {
