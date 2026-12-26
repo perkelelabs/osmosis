@@ -109,9 +109,12 @@ pub fn serve() -> Result<ExitCode, String> {
             Err(error) => pack(&[b"error", error.as_bytes()]),
         };
         link::send(&mut output, &answer, false).map_err(error)?;
-        if answer.len() > 100_000 {
-            drop((question, answer));
+        let is_large = answer.len() > 100_000;
+        drop((question, answer));
+        if is_large {
             osmosis::trim();
+        } else {
+            osmosis::trim_sometimes();
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -811,6 +814,7 @@ impl Worker {
                 forget(&state);
             }
             self.tell();
+            osmosis::trim_sometimes();
         }
     }
 

@@ -33,6 +33,18 @@ pub fn trim() {
     }
 }
 
+/// The same after small work, but not all the time: many small changes leave holes too.
+pub fn trim_sometimes() {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let mut last = LAST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if last.is_none_or(|time| time.elapsed().as_secs() >= 60) {
+        trim();
+        *last = Some(std::time::Instant::now());
+    }
+}
+
 pub mod apply;
 pub mod board;
 pub mod compare;
