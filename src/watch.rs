@@ -1,7 +1,7 @@
 //! Which projects and conversations change, as the kernel tells it. A change that it does not tell is only
 //! found later, by a run that looks at all.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::{CString, OsStr, c_char, c_int, c_ulong};
 use std::fs::{self, File};
 use std::io::Read;
@@ -15,6 +15,8 @@ use crate::folder::FOLDERS;
 use crate::project::{Place, has_git, is_junk, is_skipped, join, os};
 use crate::sync::{Kind, pack, unpack};
 
+/// So long it waits for a `git init` that has begun. A broken repository has no end.
+const EARLY: Duration = Duration::from_secs(20);
 /// Changes come in groups: one answer for a whole one.
 const QUIET: Duration = Duration::from_millis(700);
 const LONGEST: Duration = Duration::from_secs(4);
@@ -115,6 +117,8 @@ pub struct Watcher {
     place: Place,
     home: PathBuf,
     is_full: bool,
+    /// `git init` is not done there: no event says when it is, because nothing in it is watched yet.
+    early: BTreeMap<Bytes, Instant>,
 }
 
 impl Watcher {
@@ -125,6 +129,7 @@ impl Watcher {
             place,
             home,
             is_full: false,
+            early: BTreeMap::new(),
         };
         watcher.watch_all()?;
         Ok(watcher)
@@ -180,11 +185,20 @@ impl Watcher {
         if !self.add(&path, &Of::Outside, below) {
             return;
         }
+        self.look_again(below);
         for part in directories(&path) {
             let child = join(below, &part);
             if self.is_outside(below, &part) {
                 self.outside(&child);
             }
+        }
+    }
+
+    fn look_again(&mut self, name: &[u8]) {
+        let path = self.place.root.join(os(name));
+        if !name.is_empty() && path.join(".git").exists() && !has_git(&path) {
+            let end = Instant::now() + EARLY;
+            self.early.entry(name.to_vec()).or_insert(end);
         }
     }
 
@@ -199,6 +213,7 @@ impl Watcher {
             return;
         };
         if !matches!(layout.kind, Kind::Project | Kind::Worktree) {
+            self.look_again(name);
             return;
         }
         let of = Of::Git(name.to_vec());
@@ -218,6 +233,11 @@ impl Watcher {
         let is_other = matches!(of, Of::Project(_)) && !below.is_empty() && has_git(&path);
         if is_other || !self.add(&path, of, below) {
             return;
+        }
+        if let Of::Project(name) = of
+            && !below.is_empty()
+        {
+            self.look_again(&join(name, below));
         }
         for part in directories(&path) {
             let child = join(below, &part);
@@ -246,7 +266,20 @@ impl Watcher {
     pub fn wait(&mut self, longest: Duration) -> Result<Changes, String> {
         let mut changes = Changes::default();
         let mut again = BTreeSet::new();
-        if !self.is_ready(longest)? {
+        let longest = if self.early.is_empty() {
+            longest
+        } else {
+            longest.min(QUIET)
+        };
+        let is_ready = self.is_ready(longest)?;
+        for (name, end) in std::mem::take(&mut self.early) {
+            if has_git(&self.place.root.join(os(&name))) {
+                again.insert(name);
+            } else if Instant::now() < end {
+                self.early.insert(name, end);
+            }
+        }
+        if !is_ready && again.is_empty() {
             return Ok(changes);
         }
         let start = Instant::now();

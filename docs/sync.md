@@ -53,6 +53,8 @@ deletes stays on the other one, because the agents remove old ones by themselves
   is not a question for a person.
 - A file is exchanged in one step and the old one is looked at once more after that. What an editor saved in the last
   moment goes back to its place.
+- A file that git ignores on one side and not on the other is never written over. It says which one to move or remove.
+- A file that is written many times a second holds up its project until it rests. Let git ignore such logs.
 - `nothing_is_lost_when_it_is_killed_all_the_time` in `tests/sync.rs` writes on both sides while the sync is killed.
   `OSMOSIS_TORTURE=45 OSMOSIS_SEEDS=8 OSMOSIS_FIRST_SEED=100` runs it longer and with other numbers. It kills
   programs, not the power.

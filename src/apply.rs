@@ -502,6 +502,12 @@ fn apply(
         {
             return Err(format!("a directory is in the way: {}", shown(name)));
         }
+        if !old.files.contains_key(name) && !is_free(project, name, sum) {
+            return Err(format!(
+                "git ignores another {} here: move or remove it, and it is synced",
+                shown(name)
+            ));
+        }
         ready.push((name, part));
     }
 
@@ -547,8 +553,12 @@ fn apply(
     let unchanged = |name: &Bytes| {
         let now = hash(project, os(name));
         let was = old.files.get(name).map_or(&b"-"[..], |sum| sum);
-        // Not in the old state: ignored here, and kept above.
-        if now == was || !old.files.contains_key(name) {
+        // Not in the old state: git ignores it here.
+        let is_new = || {
+            let sum = target.files.get(name);
+            sum.is_none_or(|sum| is_free(project, name, sum))
+        };
+        if now == was || !old.files.contains_key(name) && is_new() {
             Ok(())
         } else {
             Err(format!("{LATER}changed meanwhile: {}", shown(name)))
@@ -609,11 +619,8 @@ fn apply(
         if exchange::swap(&part, &path) {
             // The old file is in the place of the new one now. Was it written in the last moment?
             let small = part.strip_prefix(&new.0).unwrap_or(&part);
-            if old
-                .files
-                .get(name)
-                .is_some_and(|sum| hash(&new.0, small) != *sum)
-            {
+            let sum = old.files.get(name).or_else(|| target.files.get(name));
+            if sum.is_some_and(|sum| hash(&new.0, small) != *sum) {
                 exchange::swap(&part, &path);
                 return Err(format!("{LATER}changed meanwhile: {}", shown(name)));
             }
@@ -643,7 +650,19 @@ fn apply(
     if is_new {
         fs::remove_file(&marker).map_err(at(&marker))?;
     }
-    let now = place.snapshot(name)?;
+    // Another git can be at work here already, such as the status of an editor. Each file was right before it
+    // got its place, so without this check all is there too.
+    let mut now = place.snapshot(name);
+    for _ in 0..50 {
+        if !now.as_ref().is_err_and(|error| error.starts_with(LATER)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        now = place.snapshot(name);
+    }
+    let Ok(now) = now else {
+        return Ok(());
+    };
     // Anything else that differs is a new change, by somebody who works here now.
     let is_edited = |name: &Bytes| {
         let about = fs::symlink_metadata(project.join(os(name))).ok();
@@ -789,6 +808,14 @@ fn own(
         }
     }
     Ok(())
+}
+
+/// Nothing is at `name`, or the same already.
+fn is_free(project: &Path, name: &[u8], sum: &[u8]) -> bool {
+    match fs::symlink_metadata(project.join(os(name))) {
+        Ok(about) => about.is_dir() || hash(project, os(name)) == *sum,
+        Err(_) => true,
+    }
 }
 
 /// The directory at `name` has no files when all is removed that goes.

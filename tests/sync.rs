@@ -260,28 +260,6 @@ fn undo_brings_back_commits() {
 }
 
 #[test]
-fn what_git_ignores_here_is_kept_when_it_is_replaced() {
-    let two = Two::new("ignored");
-    write(&two.b("build"), "mine");
-    write(&two.a(".gitignore"), ".env\n");
-    write(&two.a("build"), "theirs");
-    assert_eq!(two.sync(&[]).1, "p: given\n");
-    assert_eq!(read(&two.b("build")), "theirs");
-    let mut found = false;
-    let mut left = vec![two.0.join("b/.local/state/osmosis/undo")];
-    while let Some(dir) = left.pop() {
-        for entry in fs::read_dir(dir).unwrap().flatten() {
-            if entry.path().is_dir() {
-                left.push(entry.path());
-            } else {
-                found |= fs::read(entry.path()).unwrap().ends_with(b"mine");
-            }
-        }
-    }
-    assert!(found);
-}
-
-#[test]
 fn it_waits_while_git_works() {
     let two = Two::new("busy");
     write(&two.a("one"), "a");
@@ -964,6 +942,26 @@ fn kill_children(parent: u32) {
             let _ = Command::new("kill").arg("-9").arg(id).status();
         }
     }
+}
+
+/// It is not in the list of files of its computer, so nobody would see that it is replaced.
+#[test]
+fn a_file_that_git_ignores_there_is_not_overwritten() {
+    let two = Two::new("ignored");
+    write(&two.a(".gitignore"), "*.log\n");
+    assert_eq!(two.sync(&[]).0, 0);
+    write(&two.a("x.log"), "from a");
+    write(&two.b("x.log"), "from b");
+    write(&two.a(".gitignore"), "");
+    let (code, text) = two.sync(&[]);
+    assert_eq!(code, 1);
+    assert!(text.contains("git ignores another x.log here"), "{text}");
+    assert_eq!(read(&two.a("x.log")), "from a");
+    assert_eq!(read(&two.b("x.log")), "from b");
+    fs::remove_file(two.b("x.log")).unwrap();
+    assert_eq!(two.sync(&[]), (0, "p: given\n".into()));
+    assert_eq!(read(&two.b("x.log")), "from a");
+    two.is_same();
 }
 
 /// Its history begins later. New commits go over, and also the old ones when somebody gets them.
