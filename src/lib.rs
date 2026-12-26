@@ -93,10 +93,27 @@ fn ref_part(name: &str) -> String {
 /// Commits the files of `project` as they are now to `refs/keep/<host>/<worktree>`. The branch,
 /// the index and the files stay as they are.
 pub fn keep(project: &Path, host: &str) -> Result<Kept, String> {
-    let git = Git {
+    let mut git = Git {
         project,
         index: None,
+        filters: Vec::new(),
     };
+    // A filter is a program that the settings of the repository name. An agent that can only change
+    // its project must not start one here. More commands than `add` run them.
+    let names = git
+        .run(
+            &["config", "--name-only", "--get-regexp", r"^filter\."],
+            None,
+        )
+        .unwrap_or_default();
+    for name in String::from_utf8_lossy(&names).lines() {
+        let value = if name.ends_with(".required") {
+            "false"
+        } else {
+            ""
+        };
+        git.filters.push(format!("{name}={value}"));
+    }
     let dir = PathBuf::from(git.line(&["rev-parse", "--absolute-git-dir"])?);
     if git.line(&["rev-parse", "--is-inside-work-tree"])? != "true" {
         return Ok(Kept::Same);
@@ -121,6 +138,7 @@ pub fn keep(project: &Path, host: &str) -> Result<Kept, String> {
     let git = Git {
         project,
         index: Some(&index.0),
+        filters: git.filters,
     };
 
     let mut large = Vec::new();
@@ -200,6 +218,8 @@ impl Drop for Temporary {
 struct Git<'a> {
     project: &'a Path,
     index: Option<&'a Path>,
+    /// Settings that turn the filters off.
+    filters: Vec<String>,
 }
 
 impl Git<'_> {
@@ -220,6 +240,7 @@ impl Git<'_> {
                 "core.safecrlf=false",
             ])
             .args(["-c", "commit.gpgSign=false", "-c", "gc.auto=0"])
+            .args(self.filters.iter().flat_map(|filter| ["-c", filter]))
             .arg("-C")
             .arg(self.project)
             .args(args)

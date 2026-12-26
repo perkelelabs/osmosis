@@ -184,6 +184,27 @@ fn hooks_do_not_run_and_a_locked_index_does_not_matter() {
 }
 
 #[test]
+fn programs_that_the_repository_names_do_not_run() {
+    let dir = Dir::new();
+    let project = dir.project();
+    commit(&project, "one");
+    fs::write(project.join(".gitattributes"), "* filter=bad\n").unwrap();
+    for (name, value) in [
+        ("filter.bad.clean", "touch ran; cat"),
+        ("filter.bad.process", "touch ran"),
+        ("filter.bad.required", "true"),
+        ("core.fsmonitor", "touch ran"),
+    ] {
+        git(&project, &["config", name, value]);
+    }
+    fs::write(project.join("file"), "two").unwrap();
+    assert!(is_new(&keep(&project, "box").unwrap()));
+    assert!(!project.join("ran").exists());
+    git(&project, &["config", "--unset-all", "core.fsmonitor"]);
+    assert_eq!(git(&project, &["show", &format!("{REF}:file")]), "two");
+}
+
+#[test]
 fn a_merge_with_conflicts_is_kept() {
     let dir = Dir::new();
     let project = dir.project();
