@@ -1,5 +1,7 @@
+pub mod apply;
 pub mod compare;
 pub mod scan;
+pub mod sync;
 
 use std::ffi::OsStr;
 use std::fs;

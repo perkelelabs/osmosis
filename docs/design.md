@@ -1,6 +1,7 @@
 # tandem: the same projects and conversations on each computer
 
-Status: a proposal, except [versions of everything](keep.md) and [compare](compare.md), which are built. `tandem` is a working name.
+Status: a proposal, except [versions of everything](keep.md), [compare](compare.md) and the
+[sync of named projects](sync.md), which are built. `tandem` is a working name.
 
 It replaces Syncthing and `peti-sync` for `~/dev` and the conversations of Claude, Codex and agy.
 
@@ -147,7 +148,8 @@ the place of `main`. Most of them are **data computers**: they only have the dat
 
 1. Done: core, scan and `tandem compare`: only reads. It shows how `x` and `main` differ. This is needed in any case
    before Syncthing can go.
-2. Two-way for one project that a person names. Syncthing leaves that project out.
+2. Built, on trial with tandem itself since 2026-12-26: two-way for projects that a person names. Syncthing leaves
+   these out.
 3. Conversations of Claude and Codex.
 4. agy, then Syncthing off. `peti-sync move` uses tandem.
 

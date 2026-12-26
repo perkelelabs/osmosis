@@ -1,0 +1,9 @@
+[Unit]
+Description=Make the projects in ~/.config/tandem/projects the same here and on main
+
+[Service]
+Type=oneshot
+Nice=15
+TimeoutStartSec=10min
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/.local/bin/tandem sync -- koppi run main --

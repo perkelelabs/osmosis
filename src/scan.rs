@@ -213,7 +213,7 @@ pub fn hashes(root: &Path, files: &[Bytes]) -> Vec<Bytes> {
         .collect()
 }
 
-fn hash(root: &Path, name: &Path) -> Bytes {
+pub(crate) fn hash(root: &Path, name: &Path) -> Bytes {
     let inside = name
         .components()
         .all(|part| matches!(part, Component::Normal(_)));
@@ -256,7 +256,7 @@ fn hash(root: &Path, name: &Path) -> Bytes {
     }
 }
 
-fn missing(error: &std::io::Error) -> bool {
+pub(crate) fn missing(error: &std::io::Error) -> bool {
     use std::io::ErrorKind::{NotADirectory, NotFound};
     matches!(error.kind(), NotFound | NotADirectory)
 }
