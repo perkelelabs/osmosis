@@ -2,16 +2,20 @@
 
 use std::io::{BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::compare::Bytes;
 use crate::sync::{pack, unpack};
 
 /// Both computers must have the same one.
-pub const VERSION: &[u8] = b"3";
+pub const VERSION: &[u8] = b"4";
 /// Bytes in a second for a long message: a laptop is often on a slow uplink, with other work on it.
 const SPEED: f64 = 2_000_000.0;
 const SHORT: usize = 1 << 20;
+/// Bytes to the other computer and from there, of all connections of this process.
+pub static SENT: AtomicU64 = AtomicU64::new(0);
+pub static RECEIVED: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug)]
 pub enum Failed {
@@ -35,6 +39,7 @@ pub fn send(to: &mut impl Write, data: &[u8], is_slow: bool) -> std::io::Result<
     for part in data.chunks(1 << 16) {
         to.write_all(part)?;
         sent += part.len();
+        SENT.fetch_add(part.len() as u64, Ordering::Relaxed);
         if is_slow && data.len() > SHORT {
             let due = Duration::from_secs_f64(sent as f64 / SPEED);
             std::thread::sleep(due.saturating_sub(start.elapsed()));
@@ -52,9 +57,14 @@ pub fn receive(from: &mut impl Read) -> std::io::Result<Option<Bytes>> {
     from.read_exact(&mut size[1..])?;
     let size = u64::from_be_bytes(size);
     let mut data = Vec::new();
-    // Without a large buffer for a size that is wrong.
-    if from.take(size).read_to_end(&mut data)? as u64 != size {
-        return Err(std::io::ErrorKind::UnexpectedEof.into());
+    // In parts, without a large buffer for a size that is wrong.
+    while (data.len() as u64) < size {
+        let part = (size - data.len() as u64).min(1 << 16);
+        let count = from.by_ref().take(part).read_to_end(&mut data)? as u64;
+        if count != part {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        RECEIVED.fetch_add(count, Ordering::Relaxed);
     }
     Ok(Some(data))
 }

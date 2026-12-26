@@ -2,6 +2,7 @@
 
 ```sh
 osmosis sync --watch -- koppi run main --      # runs on: each change is on the other computer within seconds
+osmosis monitor                                # all that goes on, live. q ends it
 osmosis status                                 # what needs a person
 osmosis sync --use here PROJECT -- koppi run main --   # after a stop: this side counts, or --use there
 osmosis undo PROJECT                           # bring back what the last sync replaced here
@@ -59,8 +60,18 @@ The kernel tells it (inotify), here and there. Only that project, or that file o
 A run that looks at everything comes at the start, after each lost connection and every 30 minutes, so a
 change that was not told is only late. That run asks git only in projects where a size, a time or an inode changed.
 
-Of a large file only the blocks of 128 KB that changed are sent. Sending takes at most 2 MB/s. A file that
-changes all the time is sent every few seconds, not each time.
+Of a large conversation only the blocks of 128 KB that changed are sent. Sending takes at most 2 MB/s on each
+connection (`SPEED` in `src/link.rs`), so that a laptop with a slow uplink stays usable. A file that changes all
+the time is sent every few seconds, not each time.
+
+Two connections do the work. The first one has what changes now, so that it is there within seconds. New projects,
+and changes of more than 20 MB, wait in a queue for the second one, the small ones first. A project goes in parts
+of 4 MB to `~/.local/state/osmosis/stock` on the other computer, and is only written when all of it is there:
+it needs little memory, and goes on where it stopped after a lost connection.
+
+`osmosis monitor` shows both, the queue, the speed of the last minute, what was done and what needs a person. It runs
+on the computer with the service, and only reads the file that the service writes to memory (`src/board.rs`).
+Not in a terminal it prints one picture.
 
 ## Compared with Syncthing
 
@@ -76,6 +87,8 @@ agents at work:
 | It cannot reach the other side, or the disk is full | silent | a notification |
 
 ## Not synced
+
+A repository that lost its parts, such as a worktree of another computer: only its files are synced.
 
 Sparse checkouts, projects that borrow objects from another one, new commits of shallow clones. It says so.
 Before macOS can run the service, it needs another way than inotify; `osmosis sync` works there with a timer.

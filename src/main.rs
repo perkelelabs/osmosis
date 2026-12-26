@@ -12,6 +12,7 @@ use osmosis::compare::{Bytes, Difference, Side, State, differences, questions};
 use osmosis::sync::Use;
 use osmosis::{Kept, find, keep, keep_changed, relation, scan};
 
+mod monitor;
 mod run;
 
 const HELP: &str = "\
@@ -30,6 +31,7 @@ osmosis sync [PROJECT...] -- COMMAND...
             --watch              run on, and do each change within seconds
             --timer              quiet; shows a notification when something needs a person
 osmosis status                    what needs a person, and when the other computer answered last
+osmosis monitor                   the same and all that goes on, live. q ends it
 osmosis undo PROJECT              bring back what the last sync replaced here
 osmosis state [DIR], osmosis hash [DIR], osmosis serve
                                  what compare and sync start on the other computer";
@@ -90,7 +92,8 @@ fn main() -> ExitCode {
         "undo" if dirs.len() == 1 => return result(run::undo(dirs[0].as_os_str().as_bytes())),
         "serve" if dirs.is_empty() => return result(run::serve()),
         "status" if dirs.is_empty() => return result(run::status()),
-        "sync" | "undo" | "serve" | "status" => {
+        "monitor" if dirs.is_empty() => return result(run::monitor()),
+        "sync" | "undo" | "serve" | "status" | "monitor" => {
             eprintln!("{HELP}");
             return ExitCode::from(2);
         }

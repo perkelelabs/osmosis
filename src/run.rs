@@ -4,13 +4,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use osmosis::apply;
+use osmosis::board::{Board, Event, Lane};
 use osmosis::compare::Bytes;
 use osmosis::folder::{self, Entry, FOLDERS, Folder, Local, PART, Step, Table};
 use osmosis::link::{self, Failed, Link, VERSION};
 use osmosis::project::{LATER, Place, Seen};
+use osmosis::stock::{self, Item as Content};
 use osmosis::sync::{Kind, Plan, Snapshot, Use, Why, is_safe, pack, plan, unpack};
 
 use crate::text;
@@ -19,6 +22,9 @@ const NO_PROJECT: &str = "there is no such project";
 const HOUR: u64 = 60 * 60;
 /// Files in one message.
 const COUNT: usize = 500;
+/// More than this waits behind what is small: the next change of a conversation must not wait for it.
+const MUCH: u64 = 20_000_000;
+const TOO_MUCH: &str = "too much to do at once";
 
 pub struct What {
     /// Nothing: all.
@@ -80,6 +86,8 @@ struct Server {
     place: Place,
     peer: String,
     folders: HashMap<Bytes, Local>,
+    /// What the other computer asks for in parts.
+    given: HashMap<Bytes, Vec<Content>>,
     #[cfg(target_os = "linux")]
     watcher: Option<osmosis::watch::Watcher>,
 }
@@ -89,6 +97,7 @@ pub fn serve() -> Result<ExitCode, String> {
         place: place()?,
         peer: String::new(),
         folders: HashMap::new(),
+        given: HashMap::new(),
         #[cfg(target_os = "linux")]
         watcher: None,
     };
@@ -145,14 +154,46 @@ impl Server {
             (b"give", [name, here, target, there]) => {
                 let _lock = apply::lock(&place.state, name, false)?;
                 let (target, there) = (Snapshot::read(target)?, Snapshot::read(there)?);
-                apply::give(place, name, &text(here), &target, &there)
+                let items = apply::give(place, name, &text(here), &target, &there)?;
+                let out = stock::write(&items);
+                self.given.insert(name.to_vec(), items);
+                Ok(out)
             }
-            (b"take", [name, before, target, given]) => {
-                let _lock = apply::lock(&place.state, name, false)?;
-                let target = Snapshot::read(target)?;
-                apply::take(place, name, &text(before), &target, given)?;
+            (b"pieces", [name, wanted @ ..]) => {
+                let items = self.given.get(*name).ok_or("a wrong question")?;
+                let mut out = Vec::new();
+                for [item, start, size] in wanted.as_chunks().0 {
+                    let item = usize::try_from(stock::number(item)?).ok();
+                    let item = item.and_then(|item| items.get(item));
+                    let item = item.ok_or("a wrong question")?;
+                    let [start, size] = [stock::number(start)?, stock::number(size)?];
+                    out.push(stock::piece(item, start, size)?);
+                }
+                Ok(pack(&out.iter().map(Vec::as_slice).collect::<Vec<_>>()))
+            }
+            (b"given", [name]) => {
+                self.given.remove(*name);
+                apply::forget(place, name);
                 Ok(Bytes::new())
             }
+            (b"have", [name, items]) => {
+                let _lock = apply::lock(&place.state, name, false)?;
+                let have = stock::have(&place.state, name, &stock::read(items)?)?;
+                Ok(have.into_iter().flat_map(u64::to_be_bytes).collect())
+            }
+            (b"stock", [name, parts @ ..]) => {
+                for [id, start, data] in parts.as_chunks().0 {
+                    stock::put(&place.state, name, id, stock::number(start)?, data)?;
+                }
+                Ok(Bytes::new())
+            }
+            (b"take", [name, before, target, items]) => {
+                let _lock = apply::lock(&place.state, name, false)?;
+                let target = Snapshot::read(target)?;
+                apply::take(place, name, &text(before), &target, &stock::read(items)?)?;
+                Ok(Bytes::new())
+            }
+            (b"free", []) => Ok(apply::left(&place.state)?.to_be_bytes().to_vec()),
             (b"folder", [name, base]) => {
                 let folder = FOLDERS.iter().find(|each| each.name.as_bytes() == *name);
                 let folder = folder.ok_or("there is no such folder")?;
@@ -293,6 +334,18 @@ struct Client {
     folders: HashMap<&'static str, Local>,
     /// By what they are about.
     problems: BTreeMap<Bytes, Vec<String>>,
+    /// Others see there what is done, in this lane of it.
+    board: Shared,
+    lane: usize,
+    /// No project with more bytes than this.
+    limit: Option<u64>,
+}
+
+type Shared = Arc<Mutex<Board>>;
+
+/// Only shown, so what a thread that ended left there is good enough.
+fn look<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub fn sync(what: What, other: &[String]) -> Result<ExitCode, String> {
@@ -303,7 +356,7 @@ pub fn sync(what: What, other: &[String]) -> Result<ExitCode, String> {
     };
     turn(&place)?;
     let (state, is_timer) = (place.state.clone(), what.is_timer);
-    let done = Client::open(place, other, &what).and_then(|mut client| {
+    let done = Client::open(place, other, &what, Shared::default(), 0).and_then(|mut client| {
         client.run(&what)?;
         Ok(client.problems())
     });
@@ -360,6 +413,18 @@ fn forget(state: &Path) {
         // `apply` forgets those of a project that is still there, with their commits.
         apply::expire(&entry.path(), 40);
     }
+    // Parts of projects that nobody asked for again.
+    for name in ["stock", "given"] {
+        for entry in fs::read_dir(state.join(name))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if age(&entry.path()).is_some_and(|age| age > 7 * 24 * HOUR) {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
 }
 
 /// A mark of this run. One that runs on sees by it that another one was here meanwhile.
@@ -378,15 +443,28 @@ pub fn watch(other: &[String]) -> Result<ExitCode, String> {
     let place = place()?;
     let state = place.state.clone();
     let _only = apply::lock(&state, b"watch", false).map_err(|_| "it runs already")?;
+    let there = other.iter().rev().find(|word| *word != "--");
+    let board: Shared = Arc::new(Mutex::new(Board {
+        process: std::process::id(),
+        here: osmosis::host(),
+        there: there.cloned().unwrap_or_default(),
+        since: now().as_secs(),
+        left_out: place.left_out.len() as u64,
+        ..Board::default()
+    }));
+    let (path, shown) = (osmosis::board::path(&state), Arc::clone(&board));
+    let disk = state.clone();
+    std::thread::spawn(move || publish(&path, &disk, &shown));
     let mut watcher = Watcher::open(place, home()?)?;
     eprintln!("osmosis: watches {} directories here", watcher.count());
+    look(&board).watched[0] = watcher.count() as u64;
     let (send, changes) = mpsc::channel();
     let mine = send.clone();
     std::thread::spawn(move || {
         loop {
             let done = watcher.wait(Duration::from_secs(3600));
             let is_end = done.is_err();
-            if mine.send((0, done)).is_err() || is_end {
+            if mine.send((0, Heard::Changes(done))).is_err() || is_end {
                 return;
             }
         }
@@ -394,7 +472,15 @@ pub fn watch(other: &[String]) -> Result<ExitCode, String> {
     let mut wait = 5;
     for session in 1.. {
         let start = std::time::Instant::now();
-        match watch_once(other, session, &send, &changes) {
+        let ended = watch_once(other, session, &send, &changes, &board);
+        {
+            let mut board = look(&board);
+            if board.is_connected {
+                (board.is_connected, board.since) = (false, now().as_secs());
+            }
+            board.lanes = Default::default();
+        }
+        match ended {
             Failed::Here(error) => return Err(error),
             Failed::Away(error) => eprintln!("osmosis: {AWAY}: {error}"),
         }
@@ -412,20 +498,144 @@ pub fn watch(other: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Writes the board for `osmosis monitor`, when it is not the same as before.
 #[cfg(target_os = "linux")]
-type Heard = (u32, Result<osmosis::watch::Changes, String>);
+fn publish(path: &Path, state: &Path, board: &Mutex<Board>) {
+    use std::sync::atomic::Ordering;
+
+    let count = || [&link::SENT, &link::RECEIVED].map(|count| count.load(Ordering::Relaxed));
+    let (mut last, mut before) = (String::new(), count());
+    for tick in 0..=u64::MAX {
+        let free = (tick % 120 == 0).then(|| apply::left(state).unwrap_or_default());
+        let text = {
+            let mut board = look(board);
+            if tick % 2 == 0 {
+                let now = count();
+                board.speed([now[0] - before[0], now[1] - before[1]]);
+                before = now;
+            }
+            if let Some(free) = free {
+                board.free[0] = free;
+            }
+            board.write()
+        };
+        if text != last {
+            // Nothing depends on it.
+            let _ = apply::replace(path, text.as_bytes());
+            last = text;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// With the number of the connection that it comes from, or 0 for this computer.
+#[cfg(target_os = "linux")]
+enum Heard {
+    Changes(Result<osmosis::watch::Changes, String>),
+    /// The queue did a project: what is wrong with it, or why the connection ended.
+    Done(Bytes, Result<Vec<String>, String>),
+}
+
+/// Large and new projects. They have a connection of their own, so that small changes go past them.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Queue {
+    names: std::collections::VecDeque<Bytes>,
+    /// It works on this one, and it changed meanwhile.
+    active: Option<Bytes>,
+    is_again: bool,
+    finished: u64,
+    is_over: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Queue {
+    /// Is it already here? Then it need not be done anywhere else.
+    fn has(&mut self, name: &Bytes) -> bool {
+        let is_active = self.active.as_ref() == Some(name);
+        self.is_again |= is_active;
+        is_active || self.names.contains(name)
+    }
+
+    fn next(&mut self) -> Option<Bytes> {
+        self.active = self.names.pop_front();
+        self.active.clone()
+    }
+
+    fn finish(&mut self) {
+        let name = self.active.take();
+        if std::mem::take(&mut self.is_again) {
+            self.names.extend(name);
+        } else {
+            self.finished += 1;
+        }
+    }
+
+    fn show(&mut self, board: &mut Board) {
+        if self.names.is_empty() && self.active.is_none() {
+            self.finished = 0;
+        }
+        board.waiting = self.names.len() as u64;
+        board.finished = self.finished;
+        board.next = self.names.iter().take(10).map(|name| text(name)).collect();
+    }
+}
+
+#[cfg(target_os = "linux")]
+type Waiting = Arc<(Mutex<Queue>, std::sync::Condvar)>;
+
+/// Does what is in the queue, one after the other, until the connection ends.
+#[cfg(target_os = "linux")]
+fn work_off(
+    client: &mut Client,
+    session: u32,
+    waiting: &Waiting,
+    send: &std::sync::mpsc::Sender<(u32, Heard)>,
+) {
+    let (queue, bell) = &**waiting;
+    loop {
+        if let Ok(free) = client.link.ask(&[b"free"]) {
+            look(&client.board).free[1] = stock::number(&free).unwrap_or_default();
+        }
+        let name = {
+            let mut queue = look(queue);
+            loop {
+                if queue.is_over {
+                    return;
+                }
+                if let Some(name) = queue.next() {
+                    queue.show(&mut look(&client.board));
+                    break name;
+                }
+                queue = bell.wait(queue).unwrap_or_else(PoisonError::into_inner);
+            }
+        };
+        client.problems.clear();
+        let done = match client.one(&name, None, true) {
+            Ok(()) => Ok(client.problems()),
+            Err(Failed::Here(error) | Failed::Away(error)) => Err(error),
+        };
+        {
+            let mut queue = look(queue);
+            queue.finish();
+            queue.show(&mut look(&client.board));
+        }
+        let is_end = done.is_err();
+        if send.send((session, Heard::Done(name, done))).is_err() || is_end {
+            return;
+        }
+    }
+}
 
 /// Until the connection ends.
 #[cfg(target_os = "linux")]
 fn watch_once(
     other: &[String],
     session: u32,
-    send: &std::sync::mpsc::Sender<Heard>,
-    changes: &std::sync::mpsc::Receiver<Heard>,
+    send: &std::sync::mpsc::Sender<(u32, Heard)>,
+    changes: &std::sync::mpsc::Receiver<(u32, Heard)>,
+    board: &Shared,
 ) -> Failed {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     let what = What {
         names: Vec::new(),
         conversations: true,
@@ -433,22 +643,31 @@ fn watch_once(
         is_timer: true,
         is_dry: false,
     };
-    let open = || Client::open(place().map_err(Failed::Here)?, other, &what);
-    let (ears, client) = match (open(), open()) {
-        (Ok(ears), Ok(client)) => (ears, client),
-        (Err(error), _) | (_, Err(error)) => return error,
+    let open = |lane| {
+        let place = place().map_err(Failed::Here)?;
+        Client::open(place, other, &what, Arc::clone(board), lane)
     };
+    let (ears, mut client, mut second) = match (open(0), open(0), open(1)) {
+        (Ok(ears), Ok(client), Ok(second)) => (ears, client, second),
+        (Err(error), ..) | (_, Err(error), _) | (.., Err(error)) => return error,
+    };
+    client.limit = Some(MUCH);
     let mut link = ears.link;
     // From here on no change there is missed: then a run that looks at all.
     match link.ask(&[b"watch", b"0"]) {
-        Ok(count) => eprintln!("osmosis: and {} there", text(&count)),
+        Ok(count) => {
+            let count = text(&count);
+            eprintln!("osmosis: and {count} there");
+            let mut board = look(board);
+            board.watched[1] = count.parse().unwrap_or_default();
+            (board.is_connected, board.since) = (true, now().as_secs());
+        }
         Err(error) => return error,
     }
-    let send = send.clone();
-    let is_over = Arc::new(AtomicBool::new(false));
-    let is_end_of_all = Arc::clone(&is_over);
+    let waiting = Waiting::default();
+    let (ear, queue) = (send.clone(), Arc::clone(&waiting));
     std::thread::spawn(move || {
-        while !is_end_of_all.load(Ordering::Relaxed) {
+        while !look(&queue.0).is_over {
             let done = link.ask(&[b"watch", b"60"]).and_then(|data| {
                 let changes = osmosis::watch::Changes::read(&data);
                 changes.map_err(Failed::Here)
@@ -457,21 +676,24 @@ fn watch_once(
                 Failed::Here(error) | Failed::Away(error) => error,
             });
             let is_end = done.is_err();
-            if send.send((session, done)).is_err() || is_end {
+            if ear.send((session, Heard::Changes(done))).is_err() || is_end {
                 return;
             }
         }
     });
+    let (send, queue) = (send.clone(), Arc::clone(&waiting));
+    std::thread::spawn(move || work_off(&mut second, session, &queue, &send));
     let mut worker = Worker {
         client,
-        what,
         due: HashMap::new(),
         rest: HashMap::new(),
         files: vec![BTreeSet::new(); FOLDERS.len()],
         turn: String::new(),
+        waiting: Arc::clone(&waiting),
     };
     let Err(error) = worker.run(session, changes);
-    is_over.store(true, Ordering::Relaxed);
+    look(&waiting.0).is_over = true;
+    waiting.1.notify_all();
     error
 }
 
@@ -487,12 +709,12 @@ enum Task {
 #[cfg(target_os = "linux")]
 struct Worker {
     client: Client,
-    what: What,
     due: HashMap<Task, std::time::Instant>,
     /// Not before this time again: a file that changes all the time must not take all the power.
     rest: HashMap<Task, std::time::Instant>,
     files: Vec<BTreeSet<Bytes>>,
     turn: String,
+    waiting: Waiting,
 }
 
 #[cfg(target_os = "linux")]
@@ -500,7 +722,7 @@ impl Worker {
     fn run(
         &mut self,
         session: u32,
-        changes: &std::sync::mpsc::Receiver<Heard>,
+        changes: &std::sync::mpsc::Receiver<(u32, Heard)>,
     ) -> Result<std::convert::Infallible, Failed> {
         use std::time::Instant;
 
@@ -513,19 +735,7 @@ impl Worker {
                 .unwrap_or((Task::All, now + Duration::from_secs(60)));
             if time > now {
                 match changes.recv_timeout(time - now) {
-                    Ok((from, done)) if from == 0 || from == session => {
-                        let changes = done.map_err(|error| {
-                            if from == 0 {
-                                Failed::Here(error)
-                            } else {
-                                Failed::Away(error)
-                            }
-                        })?;
-                        if from != 0 {
-                            reached(&self.client.place.state);
-                        }
-                        self.note(changes);
-                    }
+                    Ok((from, heard)) if from == 0 || from == session => self.hear(from, heard)?,
                     // A connection that ended before.
                     Ok(_) | Err(_) => {}
                 }
@@ -540,8 +750,6 @@ impl Worker {
             }
             self.turn = turn(&self.client.place).map_err(Failed::Here)?;
             self.work(&task)?;
-            let problems = self.client.problems();
-            tell(&state, &problems, true);
 
             let took = now.elapsed();
             let (shortest, longest) = match task {
@@ -557,14 +765,44 @@ impl Worker {
                     .insert(Task::All, Instant::now() + Duration::from_secs(30 * 60));
                 forget(&state);
             }
-            for (about, all) in &self.client.problems {
-                // Of a folder the next run compares all.
-                let folder = FOLDERS.iter().position(|each| folder_key(each) == *about);
-                if folder.is_some() || all.iter().any(|each| each.contains(LATER)) {
-                    let task = folder.map_or_else(|| Task::Unit(about.clone()), Task::Folder);
-                    let time = Instant::now() + Duration::from_secs(10);
-                    self.due.entry(task).or_insert(time);
+            self.tell();
+        }
+    }
+
+    fn hear(&mut self, from: u32, heard: Heard) -> Result<(), Failed> {
+        match heard {
+            Heard::Changes(Ok(changes)) => {
+                if from != 0 {
+                    reached(&self.client.place.state);
                 }
+                self.note(changes);
+            }
+            Heard::Changes(Err(error)) if from == 0 => return Err(Failed::Here(error)),
+            Heard::Changes(Err(error)) | Heard::Done(_, Err(error)) => {
+                return Err(Failed::Away(error));
+            }
+            Heard::Done(name, Ok(problems)) => {
+                self.client.problems.remove(&name);
+                if !problems.is_empty() {
+                    self.client.problems.insert(name, problems);
+                }
+                self.tell();
+            }
+        }
+        Ok(())
+    }
+
+    /// Says what is wrong, and plans what can be better later.
+    fn tell(&mut self) {
+        let problems = self.client.problems();
+        tell(&self.client.place.state, &problems, true);
+        for (about, all) in &self.client.problems {
+            // Of a folder the next run compares all.
+            let folder = FOLDERS.iter().position(|each| folder_key(each) == *about);
+            if folder.is_some() || all.iter().any(|each| each.contains(LATER)) {
+                let task = folder.map_or_else(|| Task::Unit(about.clone()), Task::Folder);
+                let time = std::time::Instant::now() + Duration::from_secs(10);
+                self.due.entry(task).or_insert(time);
             }
         }
     }
@@ -594,16 +832,50 @@ impl Worker {
             Task::All => {
                 self.client.folders.clear();
                 self.files.iter_mut().for_each(BTreeSet::clear);
-                self.client.problems.clear();
-                self.client.run(&self.what)
+                let mut old = std::mem::take(&mut self.client.problems);
+                for folder in &FOLDERS {
+                    self.client.one_folder(folder, None)?;
+                }
+                self.client.show("all projects".into());
+                let names = self.client.different();
+                self.client.shown(String::new(), None);
+                let mut names = names?;
+                // The small ones first, but the branches of a worktree are in its project.
+                names.sort();
+                let mut queue = look(&self.waiting.0);
+                if let Some(name) = &queue.active {
+                    // It was read in the middle of the work.
+                    self.client.problems.remove(name);
+                }
+                for (.., name) in names {
+                    // Until it is done again it is as it was.
+                    if let Some(problems) = old.remove(&name) {
+                        self.client.problems.insert(name.clone(), problems);
+                    }
+                    if !queue.has(&name) {
+                        queue.names.push_back(name);
+                    }
+                }
+                queue.show(&mut look(&self.client.board));
+                self.waiting.1.notify_all();
+                Ok(())
             }
             Task::Unit(name) => {
-                let is_out = self.client.is_left_out(name);
-                if is_out {
+                if self.client.is_left_out(name) || look(&self.waiting.0).has(name) {
                     return Ok(());
                 }
                 self.client.problems.remove(name);
-                self.client.one(name, None, true)
+                self.client.one(name, None, true)?;
+                let problems = self.client.problems.get(name);
+                if problems.is_some_and(|all| all.iter().any(|each| each.contains(TOO_MUCH))) {
+                    self.client.problems.remove(name);
+                    let mut queue = look(&self.waiting.0);
+                    // Somebody works on it now.
+                    queue.names.push_front(name.clone());
+                    queue.show(&mut look(&self.client.board));
+                    self.waiting.1.notify_all();
+                }
+                Ok(())
             }
             Task::Folder(number) => {
                 let names = std::mem::take(&mut self.files[*number]);
@@ -668,18 +940,27 @@ fn notify(lines: &[String]) {
         .status();
 }
 
+/// Since when, in seconds since 1970, and what.
+fn open_problems(state: &Path) -> Vec<(u64, String)> {
+    let problems = fs::read_to_string(state.join("problems")).unwrap_or_default();
+    let one = |line: &str| {
+        let mut fields = line.splitn(3, '\t');
+        let since = fields.next().and_then(|since| since.parse().ok());
+        let what = fields.nth(1).unwrap_or_default().replace(LATER, "");
+        (since.unwrap_or_default(), what)
+    };
+    problems.lines().map(one).collect()
+}
+
 pub fn status() -> Result<ExitCode, String> {
     let state = place()?.state;
     match age(&state.join("reached")) {
-        Some(age) => println!("the last whole sync was {} minutes ago", age / 60),
+        Some(age) => println!("the other computer answered {} minutes ago", age / 60),
         None => println!("there was no sync yet"),
     }
-    let problems = fs::read_to_string(state.join("problems")).unwrap_or_default();
-    for line in problems.lines() {
-        let mut fields = line.splitn(3, '\t');
-        let since = fields.next().and_then(|since| since.parse().ok());
-        let minutes = now().as_secs().saturating_sub(since.unwrap_or_default()) / 60;
-        let what = fields.nth(1).unwrap_or_default().replace(LATER, "");
+    let problems = open_problems(&state);
+    for (since, what) in &problems {
+        let minutes = now().as_secs().saturating_sub(*since) / 60;
         println!("since {minutes} minutes: {what}");
     }
     Ok(if problems.is_empty() {
@@ -687,6 +968,17 @@ pub fn status() -> Result<ExitCode, String> {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    })
+}
+
+pub fn monitor() -> Result<ExitCode, String> {
+    let state = place()?.state;
+    let path = osmosis::board::path(&state);
+    crate::monitor::run(|| {
+        let board = Board::read(&fs::read_to_string(&path).ok()?)?;
+        // After a crash the file is still there.
+        let program = fs::read_to_string(format!("/proc/{}/comm", board.process)).ok()?;
+        (program.trim_end() == "osmosis").then(|| (board, open_problems(&state)))
     })
 }
 
@@ -700,7 +992,13 @@ pub fn undo(name: &[u8]) -> Result<ExitCode, String> {
 }
 
 impl Client {
-    fn open(place: Place, other: &[String], what: &What) -> Result<Self, Failed> {
+    fn open(
+        place: Place,
+        other: &[String],
+        what: &What,
+        board: Shared,
+        lane: usize,
+    ) -> Result<Self, Failed> {
         let id = id(&place).map_err(Failed::Here)?;
         let mut link = Link::open(other)?;
         let left_out: Vec<_> = place.left_out.iter().map(Vec::as_slice).collect();
@@ -717,6 +1015,9 @@ impl Client {
             is_dry: what.is_dry,
             folders: HashMap::new(),
             problems: BTreeMap::new(),
+            board,
+            lane,
+            limit: None,
         })
     }
 
@@ -744,13 +1045,45 @@ impl Client {
             names.push(name);
         }
         if what.names.is_empty() {
-            names = self.different()?;
+            let mut different = self.different()?;
+            // The branches of a worktree are in its project.
+            different.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
+            names = different.into_iter().map(|(.., name)| name).collect();
         }
         for name in names {
             let choice = what.choice.filter(|_| what.names.contains(&name));
             self.one(&name, choice, what.names.is_empty())?;
         }
         Ok(())
+    }
+
+    fn lane(&self, change: impl FnOnce(&mut Lane)) {
+        change(&mut look(&self.board).lanes[self.lane]);
+    }
+
+    /// Shows that it works on `name` now.
+    fn show(&self, name: String) {
+        self.lane(|lane| {
+            *lane = Lane {
+                name,
+                since: now().as_secs(),
+                ..Lane::default()
+            }
+        });
+    }
+
+    /// Shows what was done, if it was more than nothing.
+    fn shown(&self, name: String, what: Option<&str>) {
+        let mut board = look(&self.board);
+        let lane = std::mem::take(&mut board.lanes[self.lane]);
+        if let Some(what) = what {
+            board.event(Event {
+                time: now().as_secs(),
+                what: what.to_owned(),
+                name,
+                size: lane.size,
+            });
+        }
     }
 
     fn problems(&self) -> Vec<String> {
@@ -764,7 +1097,11 @@ impl Client {
 
     /// `is_found`: nobody asked for this project, so it need not be there.
     fn one(&mut self, name: &[u8], choice: Option<Use>, is_found: bool) -> Result<(), Failed> {
-        match self.project(name, choice) {
+        self.show(text(name));
+        let done = self.project(name, choice);
+        let what = done.as_ref().ok().filter(|done| **done != "the same");
+        self.shown(text(name), what.copied());
+        match done {
             Ok("the same") if self.is_timer || is_found => {}
             Err(Failed::Here(error)) if is_found && error == NO_PROJECT => {}
             Ok(done) => println!("{}: {done}", text(name)),
@@ -779,14 +1116,24 @@ impl Client {
         folder: &'static Folder,
         names: Option<&BTreeSet<Bytes>>,
     ) -> Result<(), Failed> {
-        match self.folder(folder, names) {
+        let title = format!("conversations of {}", folder.name);
+        self.show(title.clone());
+        let done = self.folder(folder, names);
+        let count = done.as_ref().copied().unwrap_or_default();
+        let what = match count {
+            0 => None,
+            1 => Some("1 file".to_owned()),
+            _ => Some(format!("{count} files")),
+        };
+        self.shown(title, what.as_deref());
+        match done {
             Err(Failed::Here(error)) => {
                 // What is in memory may be wrong now.
                 self.folders.remove(folder.name);
                 self.problem(&folder_key(folder), &error);
                 Ok(())
             }
-            done => done,
+            done => done.map(|_| ()),
         }
     }
 
@@ -820,7 +1167,8 @@ impl Client {
     }
 
     /// The projects that are not the same on both, in the order in which they can be written.
-    fn different(&mut self) -> Result<Vec<Bytes>, Failed> {
+    /// With whether it is a worktree, and the number of its files.
+    fn different(&mut self) -> Result<Vec<(bool, usize, Bytes)>, Failed> {
         self.link.start(&[b"units"])?;
         let here = self.place.units();
         let there = self.link.answer()?;
@@ -876,22 +1224,17 @@ impl Client {
             }
             let is_worktree = a.is_some_and(|a| a.snapshot.kind == Kind::Worktree)
                 || b.is_some_and(|b| b.is_worktree);
-            different.push((is_worktree, name));
+            let count = a.map_or(0, |a| a.snapshot.files.len());
+            different.push((is_worktree, count, name));
         }
-        // The branches of a worktree are in its project.
-        different.sort();
-        Ok(different.into_iter().map(|(_, name)| name).collect())
+        Ok(different)
     }
 
     /// What was done, or why nothing was.
     fn project(&mut self, name: &[u8], choice: Option<Use>) -> Result<&'static str, Failed> {
         let mine = Failed::Here;
         let _lock = apply::lock(&self.place.state, name, false).map_err(mine)?;
-        let there = self.link.ask(&[b"snapshot", name]);
-        let there = there.map_err(|error| match error {
-            Failed::Here(error) => mine(format!("there: {error}")),
-            away => away,
-        })?;
+        let there = self.link.ask(&[b"snapshot", name]).map_err(theirs)?;
         let there = Snapshot::read(&there).map_err(mine)?;
         let here = self.place.snapshot(name);
         let here = here.map_err(|error| mine(format!("here: {error}")))?;
@@ -902,8 +1245,12 @@ impl Client {
             .collect();
         for main in mains {
             // Its branches. What is wrong with them is said with that project.
-            if let Err(Failed::Away(error)) = self.project(&main, None) {
-                return Err(Failed::Away(error));
+            match self.project(&main, None) {
+                Err(Failed::Away(error)) => return Err(Failed::Away(error)),
+                Err(Failed::Here(error)) if error.contains(LATER) || error == TOO_MUCH => {
+                    return Err(mine(error));
+                }
+                _ => {}
             }
         }
         let base = self.base(name);
@@ -940,32 +1287,36 @@ impl Client {
                 _ => "would be merged",
             });
         }
-        let place = &self.place;
         let state = target.write();
         // What comes is read before anything is written there.
         let from_there = if here == *target {
             None
         } else {
             let hash = there.hash();
-            Some(
-                self.link
-                    .ask(&[b"give", name, hash.as_bytes(), &state, &here.write()])?,
-            )
+            let question = [b"give", name, hash.as_bytes(), &state, &here.write()];
+            let items = self.link.ask(&question).map_err(theirs)?;
+            let items = stock::read(&items).map_err(mine)?;
+            self.bring(name, &items)?;
+            Some(items)
         };
         if there != *target {
-            let given = apply::give(place, name, &here.hash(), &target, &there);
-            let given = given.map_err(|error| mine(format!("here: {error}")))?;
+            let items = apply::give(&self.place, name, &here.hash(), &target, &there);
+            let items = items.map_err(|error| mine(format!("here: {error}")))?;
+            self.send(name, &items)?;
+            let items = stock::write(&items);
+            let hash = there.hash();
             let done = self
                 .link
-                .ask(&[b"take", name, there.hash().as_bytes(), &state, &given]);
-            done.map_err(|error| match error {
-                Failed::Here(error) => mine(format!("there: {error}")),
-                away => away,
-            })?;
+                .ask(&[b"take", name, hash.as_bytes(), &state, &items]);
+            done.map_err(theirs)?;
+            apply::forget(&self.place, name);
         }
-        if let Some(given) = &from_there {
-            let done = apply::take(place, name, &here.hash(), &target, given);
+        if let Some(items) = &from_there {
+            let done = apply::take(&self.place, name, &here.hash(), &target, items);
             done.map_err(|error| mine(format!("here: {error}")))?;
+            if items.iter().any(|item| item.kind == stock::OBJECTS) {
+                self.link.ask(&[b"given", name]).map_err(theirs)?;
+            }
         }
         self.save_base(name, &target).map_err(mine)?;
         Ok(match (from_there.is_some(), there != *target) {
@@ -975,12 +1326,100 @@ impl Client {
         })
     }
 
+    /// Shows how much there is to do. An error when it is more than this connection is for.
+    fn begin(&self, items: &[Content], have: &[u64], is_from_there: bool) -> Result<(), Failed> {
+        let size = items.iter().map(|item| item.size).sum::<u64>();
+        let before = have.iter().sum::<u64>();
+        if self.limit.is_some_and(|limit| size - before > limit) {
+            return Err(Failed::Here(TOO_MUCH.into()));
+        }
+        self.lane(|lane| {
+            lane.is_from_there = is_from_there;
+            lane.size += size;
+            lane.done += before;
+            lane.before += before;
+            lane.since = now().as_secs();
+        });
+        Ok(())
+    }
+
+    /// Bytes of conversations. How many come is only known when they are there.
+    fn moved(&self, size: usize, is_from_there: bool) {
+        self.lane(|lane| {
+            lane.is_from_there = is_from_there;
+            lane.done += size as u64;
+            lane.size += size as u64;
+        });
+    }
+
+    /// Sends the content of a project there. Nothing of the project changes yet.
+    fn send(&mut self, name: &[u8], items: &[Content]) -> Result<(), Failed> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let have = self.link.ask(&[b"have", name, &stock::write(items)]);
+        let have = have.map_err(theirs)?;
+        let have: Vec<_> = have
+            .as_chunks()
+            .0
+            .iter()
+            .copied()
+            .map(u64::from_be_bytes)
+            .collect();
+        self.begin(items, &have, false)?;
+        for message in stock::messages(items, &have) {
+            let mut pieces = Vec::new();
+            for part in &message {
+                let piece = stock::piece(&items[part.item], part.start, part.size);
+                let piece = piece.map_err(|error| Failed::Here(format!("here: {error}")))?;
+                pieces.push((&items[part.item].id, part.start.to_be_bytes(), piece));
+            }
+            let mut question: Vec<&[u8]> = vec![b"stock", name];
+            for (id, start, piece) in &pieces {
+                question.extend([&id[..], start, piece]);
+            }
+            self.link.ask(&question).map_err(theirs)?;
+            let size = message.iter().map(|part| part.size).sum::<u64>();
+            self.lane(|lane| lane.done += size);
+        }
+        Ok(())
+    }
+
+    /// Brings the content of a project from there.
+    fn bring(&mut self, name: &[u8], items: &[Content]) -> Result<(), Failed> {
+        let mine = |error: String| Failed::Here(format!("here: {error}"));
+        let state = self.place.state.clone();
+        let have = stock::have(&state, name, items).map_err(mine)?;
+        self.begin(items, &have, true)?;
+        for message in stock::messages(items, &have) {
+            let numbers: Vec<_> = message
+                .iter()
+                .flat_map(|part| [part.item as u64, part.start, part.size])
+                .map(u64::to_be_bytes)
+                .collect();
+            let mut question: Vec<&[u8]> = vec![b"pieces", name];
+            question.extend(numbers.iter().map(|number| &number[..]));
+            let answer = self.link.ask(&question).map_err(theirs)?;
+            let pieces = unpack(&answer).map_err(mine)?;
+            if pieces.len() != message.len() {
+                return Err(mine("the data is cut off".into()));
+            }
+            for (part, piece) in message.iter().zip(pieces) {
+                let id = &items[part.item].id;
+                stock::put(&state, name, id, part.start, piece).map_err(mine)?;
+            }
+            let size = message.iter().map(|part| part.size).sum::<u64>();
+            self.lane(|lane| lane.done += size);
+        }
+        Ok(())
+    }
+
     /// With `names` only these files, and those below them.
     fn folder(
         &mut self,
         folder: &'static Folder,
         names: Option<&BTreeSet<Bytes>>,
-    ) -> Result<(), Failed> {
+    ) -> Result<usize, Failed> {
         let mine = Failed::Here;
         let id = folder.name.as_bytes();
         let _lock = apply::lock(&self.place.state, b"folders", true).map_err(mine)?;
@@ -1033,7 +1472,7 @@ impl Client {
         };
         if self.is_dry {
             say_steps(folder, &local.base.table, &local.now, &there);
-            return Ok(());
+            return Ok(0);
         }
         // What both have at the end.
         let mut new = Table::new();
@@ -1080,6 +1519,7 @@ impl Client {
             }
             let answer = self.link.ask(&question)?;
             let given = unpack(&answer).map_err(mine)?;
+            self.moved(answer.len(), true);
             for ((name, entry), [given, _]) in part.iter().zip(given.as_chunks().0) {
                 let before = local.now.get(*name).cloned();
                 if !given.is_empty() && local.take(name, before.as_ref(), given).map_err(mine)? {
@@ -1103,7 +1543,9 @@ impl Client {
             for (name, _, before, given) in &files {
                 question.extend([&name[..], before, b"", given]);
             }
+            let size = question.iter().map(|part| part.len()).sum();
             let answer = self.link.ask(&question)?;
+            self.moved(size, false);
             let answers = unpack(&answer).map_err(mine)?;
             let written = files
                 .iter()
@@ -1126,7 +1568,7 @@ impl Client {
         if count > 0 && !self.is_timer {
             println!("{}: {count} files", folder.name);
         }
-        Ok(())
+        Ok(count)
     }
 
     /// Both computers wrote to one file. When one went on where the other one stopped, nothing is lost.
@@ -1190,6 +1632,14 @@ impl Client {
             }
         }
         Ok(done)
+    }
+}
+
+/// An error of the other computer.
+fn theirs(error: Failed) -> Failed {
+    match error {
+        Failed::Here(error) => Failed::Here(format!("there: {error}")),
+        away => away,
     }
 }
 

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read, Seek};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -16,6 +16,7 @@ use crate::Git;
 use crate::compare::Bytes;
 use crate::project::{LATER, Place, at, is_junk, os, shown};
 use crate::scan::{hash, missing};
+use crate::stock::{self, Item, OBJECTS};
 use crate::sync::{Kind, Snapshot, pack, unpack};
 
 const FREE_KB: u64 = 1024 * 1024;
@@ -30,29 +31,45 @@ pub fn give(
     here: &str,
     target: &Snapshot,
     there: &Snapshot,
-) -> Result<Bytes, String> {
+) -> Result<Vec<Item>, String> {
     let old = place.snapshot(name)?;
     let changed = || format!("{LATER}the files change now");
     if old.hash() != here {
         return Err(changed());
     }
     let project = place.path(name)?;
-    let objects = objects(place, name, target, there)?;
-    let mut files = Vec::new();
+    let mut items: Vec<_> = objects(place, name, target, there)?.into_iter().collect();
+    let mut known = BTreeSet::new();
     for (file, sum) in &target.files {
-        if old.files.get(file) == Some(sum) && there.files.get(file) != Some(sum) {
-            let (kind, content) = read(&project.join(os(file)))?;
-            files.push((file, [kind], content));
+        if old.files.get(file) == Some(sum)
+            && there.files.get(file) != Some(sum)
+            && known.insert(sum)
+        {
+            let path = project.join(os(file));
+            let about = fs::symlink_metadata(&path).map_err(|_| changed())?;
+            items.push(Item {
+                id: sum.clone(),
+                kind: match (about.is_symlink(), about.mode() & 0o100) {
+                    (true, _) => b'l',
+                    (_, 0) => b'-',
+                    _ => b'x',
+                },
+                size: about.len(),
+                path,
+            });
         }
     }
-    if place.snapshot(name)? != old {
-        return Err(changed());
-    }
-    let mut parts: Vec<&[u8]> = vec![&objects];
-    for (name, kind, content) in &files {
-        parts.extend([&name[..], kind, content]);
-    }
-    Ok(pack(&parts))
+    Ok(items)
+}
+
+/// Where the commits wait that go to the other computer.
+fn given(place: &Place, name: &[u8]) -> PathBuf {
+    place.state.join("given").join(name_of(name))
+}
+
+/// The other computer has all now.
+pub fn forget(place: &Place, name: &[u8]) {
+    let _ = fs::remove_dir_all(given(place, name));
 }
 
 /// The commits of `target` that are here, without what the other computer has.
@@ -61,10 +78,10 @@ fn objects(
     name: &[u8],
     target: &Snapshot,
     there: &Snapshot,
-) -> Result<Bytes, String> {
+) -> Result<Option<Item>, String> {
     let layout = place.layout(name)?;
     if !matches!(layout.kind, Kind::Project | Kind::Worktree) {
-        return Ok(Bytes::new());
+        return Ok(None);
     }
     let project = place.path(name)?;
     let git = Git::open(&project);
@@ -79,7 +96,7 @@ fn objects(
         .filter(|commit| has(commit))
         .collect();
     if new.is_empty() {
-        return Ok(Bytes::new());
+        return Ok(None);
     }
     if layout.common.join("shallow").exists() {
         return Err("has only a part of the history: its commits are not synced".into());
@@ -91,10 +108,28 @@ fn objects(
     for commit in known.into_iter().filter(|commit| has(commit)) {
         wanted += &format!("^{}\n", String::from_utf8_lossy(commit));
     }
-    git.run(
-        &["pack-objects", "--revs", "--stdout", "-q"],
-        Some(wanted.as_bytes()),
-    )
+    // git does not always make the same pack: one that was sent in part is used again.
+    let id = format!("objects-{}", name_of(wanted.as_bytes()).replace('\n', "-"));
+    let dir = given(place, name);
+    let path = dir.join(&id);
+    if !path.exists() {
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).map_err(at(&dir))?;
+        free(&place.state)?;
+        let new = dir.join("new");
+        let file = fs::File::create(&new).map_err(at(&new))?;
+        private(&new)?;
+        let args = ["pack-objects", "--revs", "--stdout", "-q"];
+        git.run_to(&args, Some(wanted.as_bytes()), file.into())?;
+        fs::rename(&new, &path).map_err(at(&path))?;
+    }
+    let size = fs::metadata(&path).map_err(at(&path))?.len();
+    Ok(Some(Item {
+        id: id.into_bytes(),
+        kind: OBJECTS,
+        size,
+        path,
+    }))
 }
 
 fn read(path: &Path) -> Result<(u8, Bytes), String> {
@@ -117,18 +152,15 @@ pub fn take(
     name: &[u8],
     before: &str,
     target: &Snapshot,
-    given: &[u8],
+    items: &[Item],
 ) -> Result<(), String> {
-    let parts = unpack(given)?;
-    let [objects, files @ ..] = &parts[..] else {
-        return Err("the data is cut off".into());
-    };
-    let mut contents = BTreeMap::new();
-    for file in files.chunks(3) {
-        let [name, [kind], content] = file else {
-            return Err("the data is cut off".into());
-        };
-        contents.insert(name.to_vec(), (*kind, content.to_vec()));
+    let whole = |item| stock::whole(&place.state, name, item);
+    let (objects, files): (Vec<_>, Vec<_>) = items.iter().partition(|item| item.kind == OBJECTS);
+    let objects = objects.first().map(|item| whole(item)).transpose()?;
+    let files: BTreeMap<_, _> = files.iter().map(|item| (&item.id, *item)).collect();
+    let mut uses = BTreeMap::new();
+    for sum in target.files.values() {
+        *uses.entry(sum).or_insert(0) += 1;
     }
     let project = place.path(name)?;
     let marker = place.marker(name);
@@ -145,8 +177,27 @@ pub fn take(
     if is_new && target.kind != Kind::Absent {
         replace(&marker, b"")?;
     }
-    let done = start(place, name, &old, target, objects)
-        .and_then(|()| apply(place, name, &old, target, &mut contents));
+    // Each file only once in memory or on the disk, if it can be.
+    let mut fetch = |file: &Bytes, sum: &Bytes, to: &Path| {
+        let item = files
+            .get(sum)
+            .ok_or_else(|| format!("the content is missing: {}", shown(file)))?;
+        let from = whole(item)?;
+        if item.kind == b'l' {
+            let content = fs::read(&from).map_err(at(&from))?;
+            return write(to, item.kind, &content, file);
+        }
+        if uses.get(sum) == Some(&1) {
+            fs::rename(&from, to).map_err(at(to))?;
+        } else {
+            fs::copy(&from, to).map_err(at(to))?;
+        }
+        set_mode(to, item.kind, file)
+    };
+    let done = start(place, name, &old, target, objects.as_deref())
+        .and_then(|()| apply(place, name, &old, target, &mut fetch));
+    // Also after an error: what was wrong must not be used again.
+    let _ = fs::remove_dir_all(stock::dir(&place.state, name));
     if is_new && marker.exists() {
         if done.is_err() {
             let _ = fs::remove_dir_all(&project);
@@ -162,7 +213,7 @@ fn start(
     name: &[u8],
     old: &Snapshot,
     target: &Snapshot,
-    objects: &[u8],
+    objects: Option<&Path>,
 ) -> Result<(), String> {
     let project = place.path(name)?;
     if target.kind == Kind::Absent {
@@ -214,10 +265,17 @@ fn start(
     Ok(())
 }
 
-fn index(git: &Git, objects: &[u8]) -> Result<(), String> {
-    // The number of objects is in the header.
-    if objects.get(8..12).is_some_and(|count| count != [0; 4]) {
-        git.run(&["index-pack", "--stdin"], Some(objects))?;
+fn index(git: &Git, objects: Option<&Path>) -> Result<(), String> {
+    let Some(path) = objects else {
+        return Ok(());
+    };
+    let mut file = fs::File::open(path).map_err(at(path))?;
+    let mut head = [0; 12];
+    file.read_exact(&mut head).map_err(at(path))?;
+    // The number of objects.
+    if head[8..] != [0; 4] {
+        file.rewind().map_err(at(path))?;
+        git.run_from(&["index-pack", "--stdin"], file.into())?;
     }
     Ok(())
 }
@@ -234,18 +292,29 @@ pub fn replace(path: &Path, content: &[u8]) -> Result<(), String> {
 }
 
 pub fn free(dir: &Path) -> Result<(), String> {
+    free_for(dir, 0)
+}
+
+/// Is there place for `need` bytes more?
+pub fn free_for(dir: &Path, need: u64) -> Result<(), String> {
+    if left(dir)? >= FREE_KB + need / 1024 {
+        Ok(())
+    } else if need == 0 {
+        Err("the disk is almost full".into())
+    } else {
+        Err(format!("the disk is too full for {} MB", need / 1_000_000))
+    }
+}
+
+/// How much of the disk is free, in KB.
+pub fn left(dir: &Path) -> Result<u64, String> {
     let out = Command::new("df").arg("-Pk").arg(dir).output();
     let out = out.map_err(|error| format!("df: {error}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
-    let left = text
-        .lines()
+    text.lines()
         .nth(1)
-        .and_then(|line| line.split_whitespace().nth(3)?.parse::<u64>().ok());
-    match left {
-        Some(left) if left >= FREE_KB => Ok(()),
-        Some(_) => Err("the disk is almost full".into()),
-        None => Err("df did not say how much of the disk is free".into()),
-    }
+        .and_then(|line| line.split_whitespace().nth(3)?.parse().ok())
+        .ok_or_else(|| "df did not say how much of the disk is free".into())
 }
 
 /// A name for the files about `about`, which is not the name of anything else.
@@ -285,12 +354,15 @@ pub fn lock(state: &Path, name: &[u8], wait: bool) -> Result<fs::File, String> {
     Ok(file)
 }
 
+/// Writes the content of a file, by its name and its hash, to a path.
+type Fetch<'a> = &'a mut dyn FnMut(&Bytes, &Bytes, &Path) -> Result<(), String>;
+
 fn apply(
     place: &Place,
     name: &[u8],
     old: &Snapshot,
     target: &Snapshot,
-    contents: &mut BTreeMap<Bytes, (u8, Bytes)>,
+    fetch: Fetch,
 ) -> Result<(), String> {
     let project = &place.path(name)?;
     let now = SystemTime::now()
@@ -331,13 +403,11 @@ fn apply(
         if old.files.get(name) == Some(sum) {
             continue;
         }
-        let (kind, content) = contents
-            .remove(name)
-            .ok_or_else(|| format!("the content is missing: {}", shown(name)))?;
         let part = PathBuf::from(ready.len().to_string());
-        write(&new.0.join(&part), kind, &content, name)?;
+        fetch(name, sum, &new.0.join(&part))?;
         if hash(&new.0, &part) != *sum {
-            return Err(format!("the content is wrong: {}", shown(name)));
+            // It was written while it was read there.
+            return Err(format!("{LATER}the content is wrong: {}", shown(name)));
         }
         let there = project.join(os(name));
         if fs::symlink_metadata(&there).is_ok_and(|about| about.is_dir())
@@ -666,6 +736,10 @@ fn write(path: &Path, kind: u8, content: &[u8], name: &[u8]) -> Result<(), Strin
         return symlink(OsStr::from_bytes(content), path).map_err(at(path));
     }
     fs::write(path, content).map_err(at(path))?;
+    set_mode(path, kind, name)
+}
+
+fn set_mode(path: &Path, kind: u8, name: &[u8]) -> Result<(), String> {
     let is_secret = os(name)
         .file_name()
         .is_some_and(|name| name.as_bytes().starts_with(b".env"));
@@ -777,7 +851,13 @@ pub fn undo(place: &Place, name: &[u8]) -> Result<(), String> {
         contents.insert(name.to_vec(), (*kind, content.to_vec()));
     }
     // What a person changed after the write and that is as before in `old` needs no content.
-    apply(place, name, &old, &target, &mut contents)
+    let mut fetch = |file: &Bytes, _: &Bytes, to: &Path| {
+        let (kind, content) = contents
+            .remove(file)
+            .ok_or_else(|| format!("the content is missing: {}", shown(file)))?;
+        write(to, kind, &content, file)
+    };
+    apply(place, name, &old, &target, &mut fetch)
 }
 
 /// Forgets the directories in `dir` that are older, by the time in their name.

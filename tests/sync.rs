@@ -414,6 +414,37 @@ fn new_projects_come_and_those_left_out_do_not() {
     );
 }
 
+/// Its files are all that is left, and they are synced.
+#[test]
+fn a_repository_that_is_broken_is_only_files() {
+    let two = Two::new("broken");
+    for name in ["old", "group/old"] {
+        write(&two.dev("a", name).join("file"), "x");
+        write(
+            &two.dev("a", name).join(".git/HEAD"),
+            "ref: refs/heads/main\n",
+        );
+    }
+    write(&two.dev("a", "tree/file"), "x");
+    write(
+        &two.dev("a", "tree/.git"),
+        "gitdir: /not/here/.git/worktrees/tree\n",
+    );
+    let (code, text) = two.all(&[]);
+    assert_eq!(
+        (code, &text[..]),
+        (0, "group: given\nold: given\ntree: given\n")
+    );
+    for name in ["old", "group/old", "tree"] {
+        assert_eq!(read(&two.dev("b", name).join("file")), "x");
+        assert!(!two.dev("b", name).join(".git").exists());
+    }
+    assert_eq!(two.all(&[]), (0, String::new()));
+    write(&two.dev("b", "old/file"), "new");
+    assert_eq!(two.all(&[]), (0, "old: taken from there\n".into()));
+    assert!(two.dev("a", "old/.git/HEAD").exists());
+}
+
 #[test]
 fn a_project_that_disappears_is_a_question() {
     let two = Two::new("gone");
@@ -691,6 +722,103 @@ fn a_change_goes_over_by_itself() {
         "after another run",
         has(talk("a", "p/y.jsonl"), "one\ntwo\nthree\n"),
     );
+}
+
+/// Text that does not get much smaller in git.
+fn noise(size: usize) -> String {
+    let mut seed = 88_172_645_463_325_252_u64;
+    let one = |_| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        char::from(b' ' + (seed % 90) as u8)
+    };
+    (0..size).map(one).collect()
+}
+
+/// Files of one content, a link, a program, an empty file and more than one message, both ways.
+#[test]
+fn a_large_project_goes_in_parts() {
+    let two = Two::new("parts");
+    let large = noise(9_000_000);
+    for (home, name) in [("a", "x"), ("b", "y")] {
+        let dir = two.dev(home, name);
+        new_project(&dir);
+        write(&dir.join("large"), &large);
+        commit(&dir);
+        write(&dir.join("again"), &large);
+        write(&dir.join("empty"), "");
+        write(&dir.join("new"), &noise(5_000_000));
+        write(&dir.join("run"), "run");
+        fs::set_permissions(dir.join("run"), fs::Permissions::from_mode(0o755)).unwrap();
+        symlink("large", dir.join("link")).unwrap();
+    }
+    // A part of a commit from a run that was cut off, and one that nobody wants now.
+    let stock = two.0.join("b/.local/state/osmosis/stock");
+    write(
+        &stock.join(osmosis::apply::name_of(b"x")).join("old"),
+        "old",
+    );
+    let (code, text) = two.all(&[]);
+    assert_eq!((code, &text[..]), (0, "x: given\ny: taken from there\n"));
+    for name in ["x", "y"] {
+        let [a, b] = ["a", "b"].map(|home| two.dev(home, name));
+        assert_eq!(state(&a), state(&b));
+        assert_eq!(read(&a.join("again")), read(&b.join("again")));
+        assert_eq!(
+            fs::read_link(a.join("link")).unwrap(),
+            fs::read_link(b.join("link")).unwrap()
+        );
+        for dir in [a, b] {
+            assert_eq!(read(&dir.join("large")), large);
+            let mode = fs::metadata(dir.join("run")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755);
+            git(&dir, &["fsck", "--strict"]);
+        }
+    }
+    // Nothing stays behind.
+    for home in ["a", "b"] {
+        for name in ["stock", "given", "new"] {
+            let dir = two.0.join(home).join(".local/state/osmosis").join(name);
+            let count = fs::read_dir(&dir).map_or(0, |all| all.count());
+            assert_eq!(count, 0, "{}", dir.display());
+        }
+    }
+    assert_eq!(two.all(&[]), (0, String::new()));
+}
+
+/// What a person writes now does not wait for a project of many megabytes.
+#[cfg(target_os = "linux")]
+#[test]
+fn small_changes_go_past_a_large_project() {
+    let two = Two::new("past");
+    let large = two.dev("a", "large");
+    new_project(&large);
+    write(&large.join("data"), &noise(24_000_000));
+    let talk = |home: &str| two.0.join(home).join(".claude/projects/p/x.jsonl");
+    write(&talk("a").with_file_name("old"), "old");
+    let _watch = Watch::start(&two);
+    let stock = two.0.join("b/.local/state/osmosis/stock");
+    let is_there = |path: PathBuf| move || path.exists();
+    Watch::until("the large one on its way", || {
+        fs::read_dir(&stock).is_ok_and(|all| all.count() > 0)
+    });
+    write(&two.a("one"), "now");
+    write(&talk("a"), "now");
+    Watch::until("a file", || read(&two.b("one")) == "now");
+    Watch::until("a conversation", is_there(talk("b")));
+    assert!(
+        !two.dev("b", "large/data").exists(),
+        "the large one was faster"
+    );
+
+    // The monitor sees it.
+    let (code, text) = two.run(&["monitor"]);
+    assert_eq!(code, 0, "{text}");
+    for part in ["large", " of 24 MB", "conversations of claude", "osmosis"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    Watch::until("the large one", is_there(two.dev("b", "large/data")));
 }
 
 /// Any work, in any order, on both computers: afterwards both have the same, and `git` finds no fault.

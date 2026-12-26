@@ -203,6 +203,9 @@ impl Place {
             Err(error) if missing(&error) => return Ok(of(Kind::Files, git)),
             about => about.map_err(at(&git))?,
         };
+        if !has_git(&path) {
+            return Ok(of(Kind::Files, git));
+        }
         if about.is_dir() {
             return Ok(of(Kind::Project, git));
         }
@@ -308,6 +311,10 @@ impl Place {
             let entry = entry.map_err(at(&dir))?;
             let part = entry.file_name().as_bytes().to_vec();
             let path = join(below, &part);
+            // What is left of a repository.
+            if part == b".git" {
+                continue;
+            }
             let Ok(about) = entry.metadata() else {
                 continue;
             };
@@ -392,8 +399,21 @@ pub(crate) fn join(a: &[u8], b: &[u8]) -> Bytes {
     }
 }
 
+/// Is there a repository, as git sees it? Of one that lost its parts only the files are left, and a linked
+/// worktree can come from a computer where its project was somewhere else.
 pub(crate) fn has_git(dir: &Path) -> bool {
-    fs::symlink_metadata(dir.join(".git")).is_ok()
+    let git = dir.join(".git");
+    match fs::symlink_metadata(&git) {
+        Ok(about) if about.is_dir() => {
+            let parts = ["HEAD", "objects", "refs"];
+            parts.iter().all(|part| git.join(part).exists())
+        }
+        Ok(_) => fs::read(&git).is_ok_and(|text| {
+            text.strip_prefix(b"gitdir: ")
+                .is_none_or(|to| dir.join(os(to.trim_ascii_end())).exists())
+        }),
+        Err(_) => false,
+    }
 }
 
 fn add(

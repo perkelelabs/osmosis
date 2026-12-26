@@ -1,9 +1,11 @@
 pub mod apply;
+pub mod board;
 pub mod compare;
 pub mod folder;
 pub mod link;
 pub mod project;
 pub mod scan;
+pub mod stock;
 pub mod sync;
 #[cfg(target_os = "linux")]
 pub mod watch;
@@ -378,6 +380,25 @@ impl<'a> Git<'a> {
 
 impl Git<'_> {
     fn run<S: AsRef<OsStr>>(&self, args: &[S], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
+        self.start(args, Stdio::piped(), input, Stdio::piped())
+    }
+
+    /// With the output in a file: a pack can be larger than the memory.
+    fn run_to(&self, args: &[&str], input: Option<&[u8]>, to: Stdio) -> Result<(), String> {
+        self.start(args, Stdio::piped(), input, to).map(|_| ())
+    }
+
+    fn run_from(&self, args: &[&str], from: Stdio) -> Result<(), String> {
+        self.start(args, from, None, Stdio::piped()).map(|_| ())
+    }
+
+    fn start<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        from: Stdio,
+        input: Option<&[u8]>,
+        to: Stdio,
+    ) -> Result<Vec<u8>, String> {
         let mut command = Command::new("git");
         // A hook of the project must not run each time.
         command
@@ -413,8 +434,8 @@ impl Git<'_> {
             command.env("GIT_INDEX_FILE", index);
         }
         let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdin(from)
+            .stdout(to)
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| format!("git: {error}"))?;
