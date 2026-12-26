@@ -194,6 +194,10 @@ fn lane(lane: &Lane, now: u64, size: usize) -> Vec<Row> {
     vec![first, row(vec![(DIM, sizes)], vec![(DIM, end)])]
 }
 
+pub fn is_note(problem: &str) -> bool {
+    problem.contains("not synced")
+}
+
 /// `clock` makes a time of the day of seconds since 1970.
 pub fn frame(
     board: &Board,
@@ -203,6 +207,8 @@ pub fn frame(
     [columns, lines]: [usize; 2],
 ) -> Vec<String> {
     let size = columns.saturating_sub(4).clamp(20, WIDEST);
+    // What osmosis cannot do is good to know, but nobody has to do anything.
+    let (notes, problems): (Vec<_>, Vec<_>) = problems.iter().partition(|(_, what)| is_note(what));
     let title = |text: &str| row(vec![(DIM, text.to_owned())], Vec::new());
     let mut rows = Vec::new();
 
@@ -294,6 +300,20 @@ pub fn frame(
             ],
         ));
         rows.push(title(&format!("  {}", board.next.join(", "))));
+        rows.push(Row::default());
+    }
+
+    if !notes.is_empty() {
+        let names = notes.iter().map(|(_, what)| what.split(": ").next());
+        let names: Vec<_> = names.flatten().collect();
+        rows.push(row(
+            vec![
+                (DIM, "NOT SYNCED  ".into()),
+                (PLAIN, notes.len().to_string()),
+                (DIM, format!("  {}", names.join(", "))),
+            ],
+            vec![(DIM, "  why: osmosis status".into())],
+        ));
         rows.push(Row::default());
     }
 
@@ -536,6 +556,9 @@ mod tests {
         assert!(!text.contains("NEEDS YOU") && !text.contains('\x1b'));
         let text = picture(&board(), &[(400, "p: changed on both".into())], [100, 40]).join("\n");
         assert!(text.contains("NEEDS YOU  1") && text.contains("10 min"));
+        let note = [(400, "part: here: has only a part, not synced".to_owned())];
+        let text = picture(&board(), &note, [100, 40]).join("\n");
+        assert!(text.contains("NOT SYNCED  1  part") && !text.contains("NEEDS YOU"));
         let idle = Board {
             is_connected: true,
             ..Board::default()

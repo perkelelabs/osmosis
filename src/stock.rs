@@ -13,7 +13,7 @@ use crate::project::{LATER, at};
 use crate::sync::{pack, unpack};
 
 /// Bytes in one message.
-pub const PART: u64 = 4 << 20;
+pub const PART: u64 = 1 << 20;
 /// The kind of an item that is a pack of git, and no file.
 pub const OBJECTS: u8 = b'o';
 

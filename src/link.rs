@@ -12,7 +12,7 @@ use crate::sync::{pack, unpack};
 pub const VERSION: &[u8] = b"4";
 /// Bytes in a second for a long message: a laptop is often on a slow uplink, with other work on it.
 const SPEED: f64 = 2_000_000.0;
-const SHORT: usize = 1 << 20;
+const SHORT: usize = 1 << 19;
 /// Bytes to the other computer and from there, of all connections of this process.
 pub static SENT: AtomicU64 = AtomicU64::new(0);
 pub static RECEIVED: AtomicU64 = AtomicU64::new(0);

@@ -639,7 +639,12 @@ impl Watch {
     fn start(two: &Two) -> Self {
         let program = Path::new(env!("CARGO_BIN_EXE_osmosis"));
         let path = std::env::var("PATH").unwrap();
-        let path = format!("{}:{path}", program.parent().unwrap().display());
+        let own = two.0.join("bin");
+        let path = format!(
+            "{}:{}:{path}",
+            own.display(),
+            program.parent().unwrap().display()
+        );
         let child = Command::new(program)
             .args(["sync", "--watch", "--", "env"])
             .arg(format!("HOME={}", two.0.join("b").display()))
@@ -785,6 +790,46 @@ fn a_large_project_goes_in_parts() {
         }
     }
     assert_eq!(two.all(&[]), (0, String::new()));
+}
+
+/// A note never, and a question once, also when the program starts again.
+#[cfg(target_os = "linux")]
+#[test]
+fn it_does_not_say_the_same_again() {
+    let two = Two::new("quiet");
+    new_project(&two.dev("a", "part"));
+    write(&two.dev("a", "part/more"), "x");
+    commit(&two.dev("a", "part"));
+    let from = format!("file://{}", two.dev("a", "part").display());
+    git(
+        &two.dev("a", ""),
+        &["clone", "-q", "--depth=1", &from, "short"],
+    );
+    for home in ["a", "b"] {
+        write(&two.dev(home, "p/one"), home);
+    }
+    // In the place of the program that shows a notification.
+    let said = two.0.join("said");
+    let program = two.0.join("bin/notify-send");
+    write(
+        &program,
+        &format!("#!/bin/sh\necho \"$@\" >> {}\n", said.display()),
+    );
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let problems = two.0.join("a/.local/state/osmosis/problems");
+    let both = || {
+        let text = fs::read_to_string(&problems).unwrap_or_default();
+        text.contains("p: changed on both") && text.contains("short: here: has only a part")
+    };
+    for _ in 0..2 {
+        let _watch = Watch::start(&two);
+        Watch::until("both problems", both);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert!(both());
+    }
+    let said = read(&said);
+    assert_eq!(said.matches("p: changed on both").count(), 1, "{said}");
+    assert!(!said.contains("short"), "{said}");
 }
 
 /// What a person writes now does not wait for a project of many megabytes.

@@ -66,7 +66,7 @@ the time is sent every few seconds, not each time.
 
 Two connections do the work. The first one has what changes now, so that it is there within seconds. New projects,
 and changes of more than 20 MB, wait in a queue for the second one, the small ones first. A project goes in parts
-of 4 MB to `~/.local/state/osmosis/stock` on the other computer, and is only written when all of it is there:
+of 1 MB to `~/.local/state/osmosis/stock` on the other computer, and is only written when all of it is there:
 it needs little memory, and goes on where it stopped after a lost connection.
 
 `osmosis monitor` shows both, the queue, the speed of the last minute, what was done and what needs a person. It runs

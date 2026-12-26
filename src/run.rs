@@ -652,6 +652,13 @@ fn watch_once(
         (Err(error), ..) | (_, Err(error), _) | (.., Err(error)) => return error,
     };
     client.limit = Some(MUCH);
+    // Until they are looked at again: what was told is not told again after each new connection.
+    for line in problem_lines(&client.place.state) {
+        if let Some((about, _)) = line.split_once(": ") {
+            let about = about.as_bytes().to_vec();
+            client.problems.entry(about).or_default().push(line);
+        }
+    }
     let mut link = ears.link;
     // From here on no change there is missed: then a run that looks at all.
     match link.ask(&[b"watch", b"0"]) {
@@ -915,7 +922,8 @@ fn tell(state: &Path, problems: &[String], is_timer: bool) {
         if is_timer && !told && !old.contains_key(&line[..]) {
             eprintln!("osmosis: {}", line.replace(LATER, ""));
         }
-        if is_due && !told {
+        // A person cannot do anything about a note.
+        if is_due && !told && !crate::monitor::is_note(&line) {
             new.push(line.replace(LATER, ""));
         }
         let is_told = told || is_due && is_timer;
@@ -941,15 +949,29 @@ fn notify(lines: &[String]) {
 }
 
 /// Since when, in seconds since 1970, and what.
-fn open_problems(state: &Path) -> Vec<(u64, String)> {
+fn problems_since(state: &Path) -> Vec<(u64, String)> {
     let problems = fs::read_to_string(state.join("problems")).unwrap_or_default();
     let one = |line: &str| {
         let mut fields = line.splitn(3, '\t');
         let since = fields.next().and_then(|since| since.parse().ok());
-        let what = fields.nth(1).unwrap_or_default().replace(LATER, "");
+        let what = fields.nth(1).unwrap_or_default().to_owned();
         (since.unwrap_or_default(), what)
     };
     problems.lines().map(one).collect()
+}
+
+#[cfg(target_os = "linux")]
+fn problem_lines(state: &Path) -> impl Iterator<Item = String> {
+    problems_since(state).into_iter().map(|(_, what)| what)
+}
+
+/// For a person.
+fn open_problems(state: &Path) -> Vec<(u64, String)> {
+    let mut all = problems_since(state);
+    for (_, what) in &mut all {
+        *what = what.replace(LATER, "");
+    }
+    all
 }
 
 pub fn status() -> Result<ExitCode, String> {
@@ -958,10 +980,15 @@ pub fn status() -> Result<ExitCode, String> {
         Some(age) => println!("the other computer answered {} minutes ago", age / 60),
         None => println!("there was no sync yet"),
     }
-    let problems = open_problems(&state);
+    let (notes, problems): (Vec<_>, Vec<_>) = open_problems(&state)
+        .into_iter()
+        .partition(|(_, what)| crate::monitor::is_note(what));
+    for (_, what) in &notes {
+        println!("{what}");
+    }
     for (since, what) in &problems {
         let minutes = now().as_secs().saturating_sub(*since) / 60;
-        println!("since {minutes} minutes: {what}");
+        println!("needs you since {minutes} minutes: {what}");
     }
     Ok(if problems.is_empty() {
         println!("nothing needs you");
