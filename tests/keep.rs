@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use tandem::{Kept, LARGE, find, keep, push};
+use tandem::{Kept, LARGE, find, keep};
 
 struct Dir(PathBuf);
 
@@ -250,59 +250,4 @@ fn finds_projects_worktrees_and_what_is_in_none() {
     assert_eq!(keep(&project, "box").unwrap(), Kept::Same);
     let kept = git(&project, &["show", "refs/keep/box/worktree-tree:file"]);
     assert_eq!(kept, "in the worktree");
-}
-
-#[test]
-fn the_service_has_all_and_forgets_nothing() {
-    let dir = Dir::new();
-    let project = dir.project();
-    let service = dir.0.join("it's a service");
-    fs::create_dir(&service).unwrap();
-    let send = || {
-        push(
-            &project,
-            "company/project",
-            service.to_str().unwrap(),
-            "box",
-        )
-        .unwrap()
-    };
-    assert!(!send(), "nothing is there yet");
-    commit(&project, "one");
-    commit(&project, "two");
-    fs::write(project.join("file"), "not committed").unwrap();
-    keep(&project, "box").unwrap();
-    let two = git(&project, &["rev-parse", "HEAD"]);
-    assert!(send());
-    assert!(!send(), "all is there");
-
-    let there = service.join("company/project.git");
-    let show = |what: &str| git(&there, &["show", what]);
-    assert_eq!(show("refs/computers/box/heads/main:file"), "two");
-    assert_eq!(show("refs/computers/box/keep/main:file"), "not committed");
-
-    // A branch that went back, and one that is gone.
-    git(&project, &["branch", "topic"]);
-    assert!(send());
-    git(&project, &["reset", "-q", "--hard", "HEAD~1"]);
-    git(&project, &["branch", "-qD", "topic"]);
-    assert!(send());
-    assert_eq!(show("refs/computers/box/heads/main:file"), "one");
-    assert_eq!(
-        git(&there, &["rev-parse", "refs/computers/box/heads/main@{1}"]),
-        two
-    );
-    git(&there, &["gc", "-q", "--prune=now"]);
-    assert_eq!(show(&format!("{two}:file")), "two");
-
-    // Another computer with the same project has its own place.
-    push(
-        &project,
-        "company/project",
-        service.to_str().unwrap(),
-        "other",
-    )
-    .unwrap();
-    assert_eq!(show("refs/computers/other/heads/main:file"), "one");
-    assert_eq!(show("refs/computers/box/keep/main:file"), "not committed");
 }

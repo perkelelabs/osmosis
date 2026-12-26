@@ -4,11 +4,10 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use tandem::{Kept, find, keep, push};
+use tandem::{Kept, find, keep};
 
 const HELP: &str = "\
 tandem keep [--quiet] [DIR...]   keep the state of each git project below DIR (~/dev)
-tandem push [--quiet] [DIR]      keep, and send all to the git service in ~/.config/tandem/service
 tandem unkept [DIR]              list the directories in DIR that are in no git project";
 
 fn main() -> ExitCode {
@@ -35,15 +34,6 @@ fn main() -> ExitCode {
     }
     match command.as_str() {
         "keep" => run_keep(&dirs, quiet),
-        "push" => {
-            let kept = run_keep(&dirs, quiet);
-            let pushed = run_push(&dirs, quiet);
-            if kept == ExitCode::SUCCESS {
-                pushed
-            } else {
-                kept
-            }
-        }
         "unkept" => {
             for dir in &dirs {
                 for path in find(dir).without {
@@ -83,48 +73,6 @@ fn run_keep(dirs: &[PathBuf], quiet: bool) -> ExitCode {
     }
     if !quiet {
         println!("{new} kept, {same} without a change, {failed} failed");
-    }
-    if failed == 0 {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
-}
-
-/// The first line of `~/.config/tandem/service`: a directory, or `computer:directory`.
-fn service() -> Option<String> {
-    let file = std::env::home_dir()?.join(".config/tandem/service");
-    let text = std::fs::read_to_string(file).ok()?;
-    let line = text.lines().next()?.trim();
-    (!line.is_empty()).then(|| line.to_owned())
-}
-
-fn run_push(dirs: &[PathBuf], quiet: bool) -> ExitCode {
-    let Some(service) = service() else {
-        eprintln!("tandem: ~/.config/tandem/service has no git service, so nothing was sent");
-        return ExitCode::FAILURE;
-    };
-    let host = tandem::host();
-    let (mut sent, mut failed) = (0, 0);
-    for dir in dirs {
-        for project in find(dir).projects {
-            // The refs of a worktree are in its repository.
-            if project.join(".git").is_file() {
-                continue;
-            }
-            let name = project.strip_prefix(dir).unwrap_or(&project);
-            match push(&project, &name.to_string_lossy(), &service, &host) {
-                Ok(true) => sent += 1,
-                Ok(false) => {}
-                Err(error) => {
-                    failed += 1;
-                    eprintln!("tandem: {}: {error}", project.display());
-                }
-            }
-        }
-    }
-    if !quiet {
-        println!("{sent} sent, {failed} failed");
     }
     if failed == 0 {
         ExitCode::SUCCESS

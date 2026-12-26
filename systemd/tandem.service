@@ -3,8 +3,9 @@ Description=Keep a version of all projects in ~/dev
 
 [Service]
 Type=oneshot
-Nice=10
+Nice=15
 IOSchedulingClass=idle
-TimeoutStartSec=30min
-# Without a git service the versions stay on this computer.
-ExecStart=/bin/sh -c 'if [ -s "$HOME/.config/tandem/service" ]; then exec "$HOME/.local/bin/tandem" push --quiet; else exec "$HOME/.local/bin/tandem" keep --quiet; fi'
+TimeoutStartSec=2h
+ExecStart=/usr/local/bin/tandem keep --quiet
+# The versions go to the git server too. It fails when the timer of git-home runs just now.
+ExecStartPost=-/usr/local/bin/git-home
