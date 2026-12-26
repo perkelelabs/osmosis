@@ -1498,8 +1498,12 @@ impl Client {
             let hash = there.hash();
             apply::replace_sure(&sent_path, &sent.write()).map_err(mine)?;
             let question = [b"take", name, hash.as_bytes(), &state, &items, &mark];
-            self.link.ask(&question).map_err(theirs)?;
-            apply::forget(&self.place, name);
+            let done = self.link.ask(&question);
+            if !matches!(done, Err(Failed::Away(_))) {
+                // Also after an error: what was wrong must not be sent again.
+                apply::forget(&self.place, name);
+            }
+            done.map_err(theirs)?;
         }
         if let Some(items) = &from_there {
             apply::replace_sure(&sent_path, &sent.write()).map_err(mine)?;
@@ -1684,7 +1688,12 @@ impl Client {
             let was = local.base.table.get(name);
             let step = match folder::step(was, a.as_ref(), b, folder.deletes) {
                 // The end of a file can be lost in a power cut: that is not new work.
-                Step::Take | Step::Give if self.is_unsure && a.is_some() && b.is_some() => {
+                Step::Take | Step::Give
+                    if self.is_unsure
+                        && a.is_some()
+                        && b.is_some()
+                        && name.ends_with(b".jsonl") =>
+                {
                     Step::Both
                 }
                 step => step,
@@ -1709,8 +1718,8 @@ impl Client {
                     }
                 }
                 Step::Both => {
-                    if self.both(folder, &mut local, name, b)? {
-                        // The next run sees what it is now.
+                    if let Some(entry) = self.both(folder, &mut local, name, b)? {
+                        done(&mut new, name, entry.as_ref());
                         count += 1;
                     }
                 }
@@ -1780,14 +1789,15 @@ impl Client {
     }
 
     /// Both computers wrote to one file. When one went on where the other one stopped, nothing is lost.
-    /// Else the newer one stays, and the other one is kept.
+    /// Else the newer one stays, and the other one is kept: nobody has to do anything. The answer is what
+    /// both have now, or nothing when that was not possible.
     fn both(
         &mut self,
         folder: &Folder,
         local: &mut Local,
         name: &[u8],
         there: Option<&Entry>,
-    ) -> Result<bool, Failed> {
+    ) -> Result<Option<Option<Entry>>, Failed> {
         let mine = Failed::Here;
         let id = folder.name.as_bytes();
         let here = local.now.get(name).cloned();
@@ -1802,11 +1812,13 @@ impl Client {
         };
         let blocks = first(&self.link.ask(&[b"blocks", id, name])?)?;
         let Ok((given, is_start)) = local.give(name, &blocks) else {
-            return Ok(false);
+            return Ok(None);
         };
+        let ours = |is_done: bool| is_done.then(|| here.cloned());
+        let theirs = |is_done: bool| is_done.then(|| there.cloned());
         let question = |keep| [&b"put"[..], id, name, there_was, keep, &given];
         if is_start {
-            return Ok(first(&self.link.ask(&question(b""))?)? == [1]);
+            return Ok(ours(first(&self.link.ask(&question(b""))?)? == [1]));
         }
         let answer = self.link.ask(&[b"fetch", id, name, &local.blocks(name)])?;
         let parts = unpack(&answer).map_err(mine)?;
@@ -1814,30 +1826,27 @@ impl Client {
             return Err(mine("the data is cut off".into()));
         };
         if fetched.is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
         if is_start == [1] {
-            return local.take(name, here, fetched).map_err(mine);
+            let is_done = local.take(name, here, fetched).map_err(mine)?;
+            return Ok(theirs(is_done));
         }
         let time = self.link.ask(&[b"modified", id, name])?;
         let time = <[u8; 16]>::try_from(&time[..]).map_err(|_| mine("a wrong time".into()))?;
         let is_newer_there = i128::from_be_bytes(time) > local.modified(name);
         let (done, kept) = if is_newer_there {
             let kept = local.keep(name).map_err(mine)?;
-            let done = local.take(name, here, fetched).map_err(mine)?;
-            (done, kept.display().to_string())
+            let is_done = local.take(name, here, fetched).map_err(mine)?;
+            (theirs(is_done), kept.display().to_string())
         } else {
             let put = self.link.ask(&question(b"keep"))?;
             let kept = "~/.local/state/osmosis/folders/replaced there";
-            (first(&put)? == [1], kept.to_owned())
+            (ours(first(&put)? == [1]), kept.to_owned())
         };
-        if done {
+        if done.is_some() {
             let name = text(name);
-            let line = format!("{name} changed on both. The newer one stays, the other is {kept}");
-            eprintln!("osmosis: {line}");
-            if self.is_timer {
-                notify(&[line]);
-            }
+            eprintln!("osmosis: {name} changed on both. The newer one stays, the other is {kept}");
         }
         Ok(done)
     }

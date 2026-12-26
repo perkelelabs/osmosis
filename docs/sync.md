@@ -38,7 +38,7 @@ branch, on two computers. It stops the project, writes nothing and shows a notif
 - half of the files would go without a commit
 
 In a conversation usually one side only went on: the longer one stays. If both wrote, the newer one stays, the
-other one goes to `~/.local/state/osmosis/folders/replaced` for 30 days, and a notification says so. A conversation that one side
+other one goes to `~/.local/state/osmosis/folders/replaced` for 30 days, and the journal of the service says so. A conversation that one side
 deletes stays on the other one, because the agents remove old ones by themselves.
 
 ## Safety

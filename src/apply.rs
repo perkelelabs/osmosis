@@ -277,6 +277,15 @@ fn stale(place: &Place, name: &[u8]) -> PathBuf {
 
 /// Does what is left when the last run was killed at a bad moment.
 pub fn repair(place: &Place) {
+    // Content on its way that was not on the disk yet at a power cut can be empty now.
+    let boots = place.state.join("boot");
+    let boot = fs::read("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    if fs::read(&boots).unwrap_or_default() != boot {
+        for dir in ["given", "stock", "new"] {
+            let _ = fs::remove_dir_all(place.state.join(dir));
+        }
+        let _ = replace(&boots, &boot);
+    }
     for entry in fs::read_dir(place.state.join("index"))
         .into_iter()
         .flatten()

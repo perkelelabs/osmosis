@@ -944,6 +944,25 @@ fn kill_children(parent: u32) {
     }
 }
 
+/// After both wrote to one conversation it is settled: what comes next is a change like others.
+#[test]
+fn a_conversation_that_both_wrote_is_settled_once() {
+    let two = Two::new("settled");
+    let talk = |home: &str| two.0.join(home).join(".claude/projects/p/x.jsonl");
+    write(&talk("a"), "one\n");
+    two.all(&[]);
+    write(&talk("a"), "one\nfrom a\n");
+    write(&talk("b"), "one\nfrom b, longer\n");
+    assert!(two.all(&[]).1.contains("changed on both"));
+    let now = read(&talk("a"));
+    assert_eq!(read(&talk("b")), now);
+    for number in 0..3 {
+        write(&talk("a"), &format!("{now}other text {number}\n"));
+        assert_eq!(two.all(&[]), (0, "claude: 1 files\n".into()));
+        assert_eq!(read(&talk("a")), read(&talk("b")));
+    }
+}
+
 /// It is not in the list of files of its computer, so nobody would see that it is replaced.
 #[test]
 fn a_file_that_git_ignores_there_is_not_overwritten() {
