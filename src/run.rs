@@ -14,7 +14,7 @@ use osmosis::folder::{self, Entry, FOLDERS, Folder, Local, PART, Step, Table};
 use osmosis::link::{self, Failed, Link, VERSION};
 use osmosis::project::{LATER, Place, Seen};
 use osmosis::stock::{self, Item as Content};
-use osmosis::sync::{Kind, Plan, Snapshot, Use, Why, is_safe, pack, plan, unpack};
+use osmosis::sync::{Kind, Plan, Sent, Snapshot, Use, Why, is_safe, pack, plan, unpack};
 
 use crate::text;
 
@@ -124,6 +124,7 @@ impl Server {
                 Err("the two computers have different versions of osmosis".into())
             }
             (b"hello", [_, peer, left_out]) => {
+                apply::repair(place);
                 self.peer = text(peer);
                 let id = id(place)?;
                 let names = unpack(left_out)?;
@@ -187,10 +188,12 @@ impl Server {
                 }
                 Ok(Bytes::new())
             }
-            (b"take", [name, before, target, items]) => {
+            (b"got", [name]) => Ok(fs::read(apply::got(place, name)).unwrap_or_default()),
+            (b"take", [name, before, target, items, mark]) => {
                 let _lock = apply::lock(&place.state, name, false)?;
                 let target = Snapshot::read(target)?;
-                apply::take(place, name, &text(before), &target, &stock::read(items)?)?;
+                let items = stock::read(items)?;
+                apply::take(place, name, &text(before), &target, &items, mark)?;
                 Ok(Bytes::new())
             }
             (b"free", []) => Ok(apply::left(&place.state)?.to_be_bytes().to_vec()),
@@ -1027,6 +1030,9 @@ impl Client {
         lane: usize,
     ) -> Result<Self, Failed> {
         let id = id(&place).map_err(Failed::Here)?;
+        if !what.is_dry {
+            apply::repair(&place);
+        }
         let mut link = Link::open(other)?;
         let left_out: Vec<_> = place.left_out.iter().map(Vec::as_slice).collect();
         let peer = link.ask(&[b"hello", VERSION, id.as_bytes(), &pack(&left_out)])?;
@@ -1280,14 +1286,27 @@ impl Client {
                 _ => {}
             }
         }
-        let base = self.base(name);
+        let mut base = self.base(name);
         if [&here, &there].iter().all(|all| all.kind == Kind::Absent) && base.is_none() {
             return Err(mine(NO_PROJECT.into()));
+        }
+        let sent_path = self.base_path(name).with_added_extension("sent");
+        if let Some(sent) = fs::read(&sent_path)
+            .ok()
+            .and_then(|data| Sent::read(&data).ok())
+        {
+            // The last run was cut off, and nobody said how far it came.
+            let got_there = self.link.ask(&[b"got", name]).map_err(theirs)?;
+            let got_here = fs::read(apply::got(&self.place, name)).unwrap_or_default();
+            let is_whole = [(0, got_here), (1, got_there)]
+                .map(|(side, got)| got == sent.mark || sent.before[side] == sent.target);
+            base = Some(sent.base(base.as_ref(), [&here, &there], is_whole));
         }
         let target = match plan(base.as_ref(), &here, &there, choice) {
             Plan::Same => {
                 if !self.is_dry {
                     self.save_base(name, &here).map_err(mine)?;
+                    let _ = fs::remove_file(&sent_path);
                 }
                 return Ok("the same");
             }
@@ -1326,26 +1345,37 @@ impl Client {
             self.bring(name, &items)?;
             Some(items)
         };
+        // From here on a part of it can be there. What both had is kept until all is done.
+        if let Some(base) = &base {
+            self.save_base(name, base).map_err(mine)?;
+        }
+        let mark = format!("{} {}", self.peer, now().as_nanos()).into_bytes();
+        let sent = Sent {
+            mark: mark.clone(),
+            target: (*target).clone(),
+            before: [here.clone(), there.clone()],
+        };
         if there != *target {
             let items = apply::give(&self.place, name, &here.hash(), &target, &there);
             let items = items.map_err(|error| mine(format!("here: {error}")))?;
             self.send(name, &items)?;
             let items = stock::write(&items);
             let hash = there.hash();
-            let done = self
-                .link
-                .ask(&[b"take", name, hash.as_bytes(), &state, &items]);
-            done.map_err(theirs)?;
+            apply::replace(&sent_path, &sent.write()).map_err(mine)?;
+            let question = [b"take", name, hash.as_bytes(), &state, &items, &mark];
+            self.link.ask(&question).map_err(theirs)?;
             apply::forget(&self.place, name);
         }
         if let Some(items) = &from_there {
-            let done = apply::take(&self.place, name, &here.hash(), &target, items);
+            apply::replace(&sent_path, &sent.write()).map_err(mine)?;
+            let done = apply::take(&self.place, name, &here.hash(), &target, items, &mark);
             done.map_err(|error| mine(format!("here: {error}")))?;
             if items.iter().any(|item| item.kind == stock::OBJECTS) {
                 self.link.ask(&[b"given", name]).map_err(theirs)?;
             }
         }
         self.save_base(name, &target).map_err(mine)?;
+        let _ = fs::remove_file(&sent_path);
         Ok(match (from_there.is_some(), there != *target) {
             (true, true) => "merged",
             (true, false) => "taken from there",

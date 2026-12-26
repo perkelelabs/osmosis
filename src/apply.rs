@@ -17,7 +17,7 @@ use crate::compare::Bytes;
 use crate::project::{LATER, Place, at, is_junk, os, shown};
 use crate::scan::{hash, missing};
 use crate::stock::{self, Item, OBJECTS};
-use crate::sync::{Kind, Snapshot, pack, unpack};
+use crate::sync::{Kind, SHALLOW, Snapshot, pack, unpack};
 
 const FREE_KB: u64 = 1024 * 1024;
 const DAYS: u64 = 30;
@@ -89,7 +89,10 @@ fn objects(
         let commit = String::from_utf8_lossy(commit);
         git.run(&["cat-file", "-e", &commit], None).is_ok()
     };
-    let known: BTreeSet<_> = there.refs.values().collect();
+    // With another start of the history the other computer can lack what is behind the commits that it has.
+    let is_deeper = target.own.get(SHALLOW) != there.own.get(SHALLOW);
+    let known = there.refs.values().filter(|_| !is_deeper);
+    let known: BTreeSet<_> = known.collect();
     let new: BTreeSet<_> = target.refs.values().collect();
     let new: Vec<_> = new
         .difference(&known)
@@ -98,10 +101,7 @@ fn objects(
     if new.is_empty() {
         return Ok(None);
     }
-    const PART: &str = "has only a part of the history: its commits are not synced";
-    if layout.common.join("shallow").exists() {
-        return Err(PART.into());
-    }
+    const PART: &str = "has only a part of the files of its history: not synced";
     let mut wanted = String::new();
     for commit in new {
         wanted += &format!("{}\n", String::from_utf8_lossy(commit));
@@ -164,6 +164,7 @@ pub fn take(
     before: &str,
     target: &Snapshot,
     items: &[Item],
+    mark: &[u8],
 ) -> Result<(), String> {
     let whole = |item| stock::whole(&place.state, name, item);
     let (objects, files): (Vec<_>, Vec<_>) = items.iter().partition(|item| item.kind == OBJECTS);
@@ -176,8 +177,8 @@ pub fn take(
     let project = place.path(name)?;
     let marker = place.marker(name);
     if marker.exists() {
-        // The last run ended in the middle of a new project: nobody has it yet.
-        fs::remove_dir_all(&project).map_err(at(&project))?;
+        // The last run ended in the middle of a new project.
+        aside(place, name)?;
         fs::remove_file(&marker).map_err(at(&marker))?;
     }
     let old = place.snapshot(name)?;
@@ -207,15 +208,78 @@ pub fn take(
     };
     let done = start(place, name, &old, target, objects.as_deref())
         .and_then(|()| apply(place, name, &old, target, &mut fetch));
+    if done.is_err() && !is_new && old.kind == Kind::Project {
+        let _ = shallow(&project, target, &old);
+    }
     // Also after an error: what was wrong must not be used again.
     let _ = fs::remove_dir_all(stock::dir(&place.state, name));
     if is_new && marker.exists() {
         if done.is_err() {
-            let _ = fs::remove_dir_all(&project);
+            aside(place, name)?;
         }
         fs::remove_file(&marker).map_err(at(&marker))?;
     }
-    done
+    done?;
+    replace(&got(place, name), mark)
+}
+
+/// The mark of what came last, when all of it is here.
+pub fn got(place: &Place, name: &[u8]) -> PathBuf {
+    place.state.join("got").join(name_of(name))
+}
+
+/// Half of a project. Somebody can have worked in it already, so it stays for 30 days.
+fn aside(place: &Place, name: &[u8]) -> Result<(), String> {
+    let project = place.path(name)?;
+    if !project.exists() {
+        return Ok(());
+    }
+    let dir = undo_dir(place, name).join(stamp()?);
+    fs::create_dir_all(&dir).map_err(at(&dir))?;
+    fs::rename(&project, dir.join("half")).map_err(at(&project))
+}
+
+fn stamp() -> Result<String, String> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_err(|error| error.to_string())?;
+    Ok(format!("{:013}", now.as_millis()))
+}
+
+/// Exists while the branches move and the index does not know it yet.
+fn stale(place: &Place, name: &[u8]) -> PathBuf {
+    place.state.join("index").join(name_of(name))
+}
+
+/// Does what is left when the last run was killed at a bad moment.
+pub fn repair(place: &Place) {
+    for entry in fs::read_dir(place.state.join("index"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let Ok(name) = fs::read(entry.path()) else {
+            continue;
+        };
+        // Else somebody is at work, and does it.
+        let Ok(_lock) = lock(&place.state, &name, false) else {
+            continue;
+        };
+        if !entry.path().exists() {
+            continue;
+        }
+        let reset = |path: &Path| {
+            let git = Git::open(path);
+            set_index(&git, &["reset", "-q"])
+                .or_else(|_| set_index(&git, &["read-tree", "--empty"]))
+        };
+        if let (Ok(path), Ok(layout)) = (place.path(&name), place.layout(&name)) {
+            let _ = reset(&path);
+            for (_, path) in linked(&layout.common) {
+                let _ = reset(&path);
+            }
+        }
+        let _ = fs::remove_file(entry.path());
+    }
 }
 
 /// Makes a repository when there is none, and puts the new commits in it.
@@ -272,8 +336,23 @@ fn start(
     }
     if is_git(target.kind) {
         index(&Git::open(&project), objects)?;
+        shallow(&project, old, target)?;
     }
     Ok(())
+}
+
+/// Before the check that all commits are there: git must know where the history begins.
+fn shallow(project: &Path, old: &Snapshot, target: &Snapshot) -> Result<(), String> {
+    let new = target.own.get(SHALLOW);
+    if target.kind != Kind::Project || old.own.get(SHALLOW) == new {
+        return Ok(());
+    }
+    let dir = Git::open(project).line(&["rev-parse", "--absolute-git-dir"])?;
+    let path = Path::new(&dir).join("shallow");
+    match new {
+        Some(commits) => replace(&path, &[&commits[..], b"\n"].concat()),
+        None => fs::remove_file(&path).map_err(at(&path)),
+    }
 }
 
 fn index(git: &Git, objects: Option<&Path>) -> Result<(), String> {
@@ -376,10 +455,7 @@ fn apply(
     fetch: Fetch,
 ) -> Result<(), String> {
     let project = &place.path(name)?;
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| error.to_string())?;
-    let stamp = format!("{:013}", now.as_millis());
+    let stamp = stamp()?;
     let top = undo_dir(place, name);
     let undo = top.join(&stamp);
     if target.kind == Kind::Absent && matches!(old.kind, Kind::Project | Kind::Worktree) {
@@ -475,15 +551,28 @@ fn apply(
         if now == was || !old.files.contains_key(name) {
             Ok(())
         } else {
-            Err(format!("changed meanwhile: {}", shown(name)))
+            Err(format!("{LATER}changed meanwhile: {}", shown(name)))
         }
     };
     for name in gone {
         unchanged(name)?;
         let path = project.join(os(name));
-        match fs::remove_file(&path) {
+        // Moved and not deleted, to look at it once more: somebody can write to it at this very moment.
+        let out = new.0.join("out");
+        match fs::rename(&path, &out) {
             Err(error) if !missing(&error) => return Err(at(&path)(error)),
-            _ => {}
+            Err(_) => {}
+            Ok(()) => {
+                if old
+                    .files
+                    .get(name)
+                    .is_some_and(|sum| hash(&new.0, Path::new("out")) != *sum)
+                {
+                    let _ = exchange::put_back(&out, &path);
+                    return Err(format!("{LATER}changed meanwhile: {}", shown(name)));
+                }
+                fs::remove_file(&out).map_err(at(&out))?;
+            }
         }
         let mut dir = path.parent();
         // Ends at the first directory that is not empty.
@@ -517,10 +606,26 @@ fn apply(
             remove_empty(&path).map_err(at(&path))?;
         }
         let about = fs::symlink_metadata(&part).map_err(at(&part))?;
-        fs::rename(&part, &path).map_err(at(&path))?;
+        if exchange::swap(&part, &path) {
+            // The old file is in the place of the new one now. Was it written in the last moment?
+            let small = part.strip_prefix(&new.0).unwrap_or(&part);
+            if old
+                .files
+                .get(name)
+                .is_some_and(|sum| hash(&new.0, small) != *sum)
+            {
+                exchange::swap(&part, &path);
+                return Err(format!("{LATER}changed meanwhile: {}", shown(name)));
+            }
+        } else if old.files.contains_key(name) || !exchange::IS_THERE {
+            fs::rename(&part, &path).map_err(at(&path))?;
+        } else if !exchange::put_back(&part, &path) {
+            return Err(format!("{LATER}made meanwhile: {}", shown(name)));
+        }
         placed.insert(name, written(&about));
     }
     if is_git {
+        replace(&stale(place, name), name)?;
         refs(&git, old, target)?;
         own(place, name, &git, old, target)?;
         let head = |all: &Snapshot| all.refs.get(&b"HEAD"[..]).cloned();
@@ -531,6 +636,7 @@ fn apply(
             set_index(&git, &["reset", "-q"])?;
         }
         worktrees(&place.layout(name)?.common, project, old, target);
+        let _ = fs::remove_file(stale(place, name));
     }
     let marker = place.marker(name);
     let is_new = marker.exists();
@@ -593,28 +699,35 @@ fn set_index(git: &Git, args: &[&str]) -> Result<(), String> {
     git.run(args, None).map(|_| ())
 }
 
-/// A branch that moved can be checked out in a linked worktree: its index is that of the old commit.
-fn worktrees(common: &Path, project: &Path, old: &Snapshot, target: &Snapshot) {
+/// The HEAD and the path of each linked worktree.
+fn linked(common: &Path) -> Vec<(Bytes, PathBuf)> {
+    let mut all = Vec::new();
     for entry in fs::read_dir(common.join("worktrees"))
         .into_iter()
         .flatten()
         .flatten()
     {
         let [head, link] = ["HEAD", "gitdir"].map(|name| fs::read(entry.path().join(name)));
-        let (Ok(head), Ok(link)) = (head, link) else {
-            continue;
-        };
+        if let (Ok(head), Ok(link)) = (head, link)
+            && let Some(path) = os(link.trim_ascii_end()).parent()
+            && path.join(".git").exists()
+        {
+            all.push((head, path.to_owned()));
+        }
+    }
+    all
+}
+
+/// A branch that moved can be checked out in a linked worktree: its index is that of the old commit.
+fn worktrees(common: &Path, project: &Path, old: &Snapshot, target: &Snapshot) {
+    for (head, path) in linked(common) {
         let branch = head.strip_prefix(b"ref: ").unwrap_or_default();
         let branch = branch.trim_ascii_end();
-        let Some(path) = os(link.trim_ascii_end()).parent() else {
-            continue;
-        };
         if old.refs.get(branch) != target.refs.get(branch)
             && target.refs.contains_key(branch)
             && path != project
-            && path.join(".git").exists()
         {
-            let _ = set_index(&Git::open(path), &["reset", "-q"]);
+            let _ = set_index(&Git::open(&path), &["reset", "-q"]);
         }
     }
 }
@@ -645,6 +758,17 @@ fn own(
             let _ = config("--unset-all", b"");
             for value in new.iter().flat_map(|new| new.split(|byte| *byte == b'\n')) {
                 config("--add", value)?;
+            }
+            continue;
+        }
+        if name == SHALLOW {
+            // An undo comes here without new commits.
+            let path = dir.join("shallow");
+            match new {
+                Some(commits) => replace(&path, &[&commits[..], b"\n"].concat())?,
+                None => {
+                    let _ = fs::remove_file(&path);
+                }
             }
             continue;
         }
@@ -803,6 +927,69 @@ fn refs(git: &Git, old: &Snapshot, target: &Snapshot) -> Result<(), String> {
         git.run(&["symbolic-ref", "HEAD", &text(&target.branch)], None)?;
     }
     Ok(())
+}
+
+/// Two files change their places in one step, so that nothing is lost between a look and a write.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+mod exchange {
+    use std::ffi::{CString, c_char, c_int, c_long, c_uint};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    unsafe extern "C" {
+        fn syscall(number: c_long, ...) -> c_long;
+    }
+
+    pub const IS_THERE: bool = true;
+    const RENAMEAT2: c_long = if cfg!(target_arch = "x86_64") {
+        316
+    } else {
+        276
+    };
+    const HERE: c_int = -100;
+    const NO_REPLACE: c_uint = 1;
+    const EXCHANGE: c_uint = 2;
+
+    fn rename(from: &Path, to: &Path, how: c_uint) -> bool {
+        let paths = [from, to].map(|path| CString::new(path.as_os_str().as_bytes()));
+        let [Ok(from), Ok(to)] = paths else {
+            return false;
+        };
+        let [from, to]: [*const c_char; 2] = [from.as_ptr(), to.as_ptr()];
+        // SAFETY: both are texts that end with a zero and live until the call is over.
+        unsafe { syscall(RENAMEAT2, HERE, from, HERE, to, how) == 0 }
+    }
+
+    /// Not when one of the two is not there.
+    pub fn swap(a: &Path, b: &Path) -> bool {
+        rename(a, b, EXCHANGE)
+    }
+
+    /// Only when there is nothing at `to`.
+    pub fn put_back(from: &Path, to: &Path) -> bool {
+        rename(from, to, NO_REPLACE)
+    }
+}
+
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
+mod exchange {
+    use std::path::Path;
+
+    pub const IS_THERE: bool = false;
+
+    pub fn swap(_: &Path, _: &Path) -> bool {
+        false
+    }
+
+    pub fn put_back(from: &Path, to: &Path) -> bool {
+        !to.exists() && std::fs::rename(from, to).is_ok()
+    }
 }
 
 /// Forgets what was replaced long ago.

@@ -792,6 +792,217 @@ fn a_large_project_goes_in_parts() {
     assert_eq!(two.all(&[]), (0, String::new()));
 }
 
+/// Both computers work all the time, and the sync is killed at any moment. Each file has one writer, so there
+/// is never a question: at the end the last write of each file is on both, or something was lost.
+/// `OSMOSIS_TORTURE` has the seconds for each seed, and `OSMOSIS_SEEDS` how many there are at a time.
+#[cfg(target_os = "linux")]
+#[test]
+fn nothing_is_lost_when_it_is_killed_all_the_time() {
+    let number = |name: &str| std::env::var(name).ok().and_then(|text| text.parse().ok());
+    let seconds = number("OSMOSIS_TORTURE").unwrap_or(12);
+    let first = number("OSMOSIS_FIRST_SEED").unwrap_or(1);
+    let count = number("OSMOSIS_SEEDS").unwrap_or(3);
+    std::thread::scope(|scope| {
+        for seed in first..first + count {
+            scope.spawn(move || torture(seed, seconds));
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn dice(mut seed: u64) -> impl FnMut(u64) -> u64 {
+    seed = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    move |below| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) % below
+    }
+}
+
+/// What one computer wrote last: the files of the project, and the conversations.
+#[cfg(target_os = "linux")]
+type Wrote = std::collections::BTreeMap<PathBuf, Option<String>>;
+
+#[cfg(target_os = "linux")]
+fn work(home: &Path, side: &str, seed: u64, end: std::time::Instant) -> Wrote {
+    let mut random = dice(seed);
+    let mut wrote = Wrote::new();
+    let project = home.join("dev/p");
+    let mut step = 0;
+    while std::time::Instant::now() < end {
+        step += 1;
+        let number = random(6);
+        let name = match random(10) {
+            0..6 => format!("dev/p/{side}{number}"),
+            6 => format!("dev/p/dir/{side}/deep{number}"),
+            7 => format!("dev/q-{side}{number}/file"),
+            _ => format!(".claude/projects/talk/{side}{number}.jsonl"),
+        };
+        let path = home.join(&name);
+        let text = format!("{side} {step} {}\n", "x".repeat(random(3000) as usize));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if name.starts_with('.') {
+            let old = wrote.get(Path::new(&name)).cloned().flatten();
+            let text = old.unwrap_or_default() + &text;
+            write(&path, &text);
+            wrote.insert(name.into(), Some(text));
+        } else if random(8) == 0 && name.starts_with("dev/p/") {
+            let _ = fs::remove_file(&path);
+            wrote.insert(name.into(), None);
+        } else {
+            if random(2) == 0 {
+                write(&path, &text);
+            } else {
+                // As many editors do it.
+                let new = path.with_extension("tmp~");
+                write(&new, &text);
+                fs::rename(&new, &path).unwrap();
+            }
+            wrote.insert(name.into(), Some(text));
+        }
+        // Only here: two that commit to one branch are a question.
+        if side == "a" && random(12) == 0 {
+            for args in [
+                &["add", "--all"][..],
+                &["commit", "-qm", "x", "--allow-empty"],
+            ] {
+                // The sync can have the index right now, as another git could.
+                let _ = Command::new("git")
+                    .args(["-c", "user.name=me", "-c", "user.email=me@localhost"])
+                    .arg("-C")
+                    .arg(&project)
+                    .args(args)
+                    .output();
+            }
+        }
+        if side == "b" && random(25) == 0 {
+            let branch = format!("b{step}");
+            let _ = Command::new("git")
+                .arg("-C")
+                .arg(&project)
+                .args(["branch", &branch])
+                .output();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(random(150)));
+    }
+    wrote
+}
+
+#[cfg(target_os = "linux")]
+fn torture(seed: u64, seconds: u64) {
+    use std::time::{Duration, Instant};
+
+    let two = Two::new(&format!("torture-{seed}"));
+    for home in ["a", "b"] {
+        fs::create_dir_all(two.0.join(home).join(".claude/projects")).unwrap();
+        let dir = two.0.join(home).join("dev/p");
+        write(&dir.join(".git/info/exclude"), "*.tmp~\n");
+    }
+    let end = Instant::now() + Duration::from_secs(seconds);
+    let mut wrote = Wrote::new();
+    std::thread::scope(|scope| {
+        let hands = ["a", "b"].map(|side| {
+            let home = two.0.join(side);
+            let seed = seed * 2 + u64::from(side == "b");
+            scope.spawn(move || work(&home, side, seed, end))
+        });
+        let mut random = dice(seed + 1000);
+        while Instant::now() < end {
+            let watch = Watch::start(&two);
+            std::thread::sleep(Duration::from_millis(300 + random(4000)));
+            if random(2) == 0 {
+                kill_children(watch.0.id());
+                std::thread::sleep(Duration::from_millis(random(500)));
+            }
+        }
+        for hand in hands {
+            wrote.extend(hand.join().unwrap());
+        }
+    });
+
+    // Then it has time to come to rest.
+    let is_right = |home: &str, name: &Path, text: &Option<String>| {
+        fs::read_to_string(two.0.join(home).join(name)).ok() == *text
+    };
+    let wrong = || {
+        let mut all = Vec::new();
+        for home in ["a", "b"] {
+            for (name, text) in &wrote {
+                if !is_right(home, name, text) {
+                    all.push(format!("{home}: {}", name.display()));
+                }
+            }
+        }
+        all
+    };
+    let mut last = String::new();
+    for _ in 0..12 {
+        last = two.all(&[]).1;
+        if wrong().is_empty() && last.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let problems = wrong();
+    assert!(problems.is_empty(), "seed {seed}: {problems:#?}\n{last}");
+    assert_eq!(last, "", "seed {seed}");
+    // What is only staged stays on its computer.
+    for dir in [two.a(""), two.b("")] {
+        git(&dir, &["reset", "-q"]);
+    }
+    two.is_same();
+}
+
+#[cfg(target_os = "linux")]
+fn kill_children(parent: u32) {
+    for entry in fs::read_dir("/proc").unwrap().flatten() {
+        let stat = fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
+        let fields = stat.rsplit(") ").next().unwrap_or_default();
+        if fields.split(' ').nth(1) == Some(&parent.to_string()) {
+            let id = entry.file_name();
+            let _ = Command::new("kill").arg("-9").arg(id).status();
+        }
+    }
+}
+
+/// Its history begins later. New commits go over, and also the old ones when somebody gets them.
+#[test]
+fn a_shallow_clone_is_synced() {
+    let two = Two::new("shallow");
+    let server = two.0.join("server");
+    new_project(&server);
+    for text in ["2", "3", "4"] {
+        write(&server.join("file"), text);
+        commit(&server);
+    }
+    let from = format!("file://{}", server.display());
+    git(&two.dev("a", ""), &["clone", "-q", "--depth=2", &from, "x"]);
+    let [a, b] = ["a", "b"].map(|home| two.dev(home, "x"));
+    let is_same = || {
+        assert_eq!(state(&a), state(&b));
+        let count = |dir| git(dir, &["rev-list", "--count", "HEAD"]);
+        assert_eq!(count(&a), count(&b));
+        git(&b, &["fsck", "--strict"]);
+        assert_eq!(two.all(&[]), (0, String::new()));
+        count(&a)
+    };
+    assert_eq!(two.all(&[]), (0, "x: given\n".into()));
+    assert_eq!(is_same(), "2\n");
+    write(&b.join("new"), "x");
+    commit(&b);
+    assert_eq!(two.all(&[]), (0, "x: taken from there\n".into()));
+    assert_eq!(is_same(), "3\n");
+    git(&b, &["fetch", "-q", "--unshallow"]);
+    assert_eq!(two.all(&[]), (0, "x: taken from there\n".into()));
+    let count = is_same();
+    assert!(count.trim().parse::<u32>().unwrap() > 4, "{count}");
+    assert!(!a.join(".git/shallow").exists());
+    git(&a, &["fetch", "-q", "--depth=1"]);
+    assert_eq!(two.all(&[]), (0, "x: given\n".into()));
+    is_same();
+}
+
 /// git must not get the rest from the server for the sync.
 #[test]
 fn a_clone_without_all_files_stays_as_it_is() {
@@ -815,7 +1026,7 @@ fn a_clone_without_all_files_stays_as_it_is() {
     let (code, text) = two.all(&[]);
     assert_eq!(code, 1);
     assert!(
-        text.contains("x: here: has only a part of the history"),
+        text.contains("x: here: has only a part of the files"),
         "{text}"
     );
     assert_eq!(packs(), before);
@@ -828,12 +1039,16 @@ fn a_clone_without_all_files_stays_as_it_is() {
 fn it_does_not_say_the_same_again() {
     let two = Two::new("quiet");
     new_project(&two.dev("a", "part"));
-    write(&two.dev("a", "part/more"), "x");
+    write(&two.dev("a", "part/file"), "x");
     commit(&two.dev("a", "part"));
+    git(
+        &two.dev("a", "part"),
+        &["config", "uploadpack.allowFilter", "true"],
+    );
     let from = format!("file://{}", two.dev("a", "part").display());
     git(
         &two.dev("a", ""),
-        &["clone", "-q", "--depth=1", &from, "short"],
+        &["clone", "-q", "--filter=blob:none", &from, "short"],
     );
     for home in ["a", "b"] {
         write(&two.dev(home, "p/one"), home);
@@ -849,7 +1064,7 @@ fn it_does_not_say_the_same_again() {
     let problems = two.0.join("a/.local/state/osmosis/problems");
     let both = || {
         let text = fs::read_to_string(&problems).unwrap_or_default();
-        text.contains("p: changed on both") && text.contains("short: here: has only a part")
+        text.contains("p: changed on both") && text.contains("short: here: has only a part of")
     };
     for _ in 0..2 {
         let _watch = Watch::start(&two);

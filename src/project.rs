@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::compare::Bytes;
 use crate::scan::{hash, missing};
-use crate::sync::{Kind, Snapshot, is_own, is_safe, pack, unpack};
+use crate::sync::{Kind, SHALLOW, Snapshot, is_own, is_safe, pack, unpack};
 use crate::{Git, JUNK, apply};
 
 /// All parts of a project are in memory once.
@@ -460,6 +460,8 @@ fn fingerprint(
     last: &Snapshot,
 ) -> (Bytes, i64) {
     let mut sum = Sum::default();
+    // Another one when a snapshot has more in it than before.
+    sum.file(b"2", None);
     let ignored: BTreeSet<_> = ignored.iter().map(Vec::as_slice).collect();
     walk_work(project, &Bytes::new(), &ignored, &mut sum);
     // Tracked, although they are in a directory of builds.
@@ -720,6 +722,11 @@ fn read_refs(git: &Git, layout: &Layout) -> Result<Snapshot, String> {
         .collect();
     if !exclude.is_empty() {
         all.own.insert(b"exclude".to_vec(), exclude.join(&b'\n'));
+    }
+    if let Ok(commits) = fs::read(layout.dir.join("shallow")) {
+        let mut commits: Vec<_> = commits.trim_ascii().split(|byte| *byte == b'\n').collect();
+        commits.sort_unstable();
+        all.own.insert(SHALLOW.to_vec(), commits.join(&b'\n'));
     }
     let hooks = fs::read_dir(layout.dir.join("hooks"));
     for entry in hooks.into_iter().flatten().flatten() {

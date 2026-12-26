@@ -10,6 +10,8 @@ const MAGIC: &[u8] = b"osmosis-project2";
 /// A project that loses this many files, and more than half, without a commit, stops.
 const MANY: usize = 10;
 
+/// The setting with the commits where a clone without the old history begins.
+pub const SHALLOW: &[u8] = b"shallow";
 /// What the last fetch saw. Not work: when both computers fetched, one of the two is right enough.
 const REMOTES: &[u8] = b"refs/remotes/";
 
@@ -138,6 +140,82 @@ fn merge(base: &Snapshot, here: &Snapshot, there: &Snapshot) -> Option<Snapshot>
         own: changed_names(&base.own, &here.own, &there.own)?,
         files,
     })
+}
+
+/// What was sent last. It may be there, in part, or not at all: a connection or a computer can end at any time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sent {
+    /// Its own mark. A computer that has all of it says the same mark.
+    pub mark: Bytes,
+    pub target: Snapshot,
+    /// What both had before, here and there.
+    pub before: [Snapshot; 2],
+}
+
+impl Sent {
+    pub fn write(&self) -> Bytes {
+        let states = [&self.target, &self.before[0], &self.before[1]].map(Snapshot::write);
+        pack(&[&self.mark, &states[0], &states[1], &states[2]])
+    }
+
+    pub fn read(data: &[u8]) -> Result<Self, String> {
+        let [mark, target, here, there] = unpack(data)?[..] else {
+            return Err("the mark is cut off".into());
+        };
+        Ok(Self {
+            mark: mark.to_vec(),
+            target: Snapshot::read(target)?,
+            before: [Snapshot::read(here)?, Snapshot::read(there)?],
+        })
+    }
+
+    /// The state from which both went on. Each file and branch that both got is as it was sent, all others are
+    /// as in `base`. `is_whole` says which side has all of it.
+    pub fn base(
+        &self,
+        base: Option<&Snapshot>,
+        now: [&Snapshot; 2],
+        is_whole: [bool; 2],
+    ) -> Snapshot {
+        let none = Snapshot::default();
+        let old = base.unwrap_or(&none);
+        if is_whole == [true; 2] {
+            return self.target.clone();
+        }
+        let is_there = |has: &dyn Fn(&Snapshot) -> bool| {
+            (0..2).all(|side| is_whole[side] || has(&self.before[side]) || has(now[side]))
+        };
+        let names = |part: fn(&Snapshot) -> &BTreeMap<Bytes, Bytes>| {
+            let (new, old) = (part(&self.target), part(old));
+            let mut all = BTreeMap::new();
+            for name in new.keys().chain(old.keys()) {
+                let is_new = is_there(&|state| part(state).get(name) == new.get(name));
+                let value = if is_new { new.get(name) } else { old.get(name) };
+                if let Some(value) = value {
+                    all.insert(name.clone(), value.clone());
+                }
+            }
+            all
+        };
+        let head = &b"HEAD"[..];
+        let out = |all: &Snapshot| {
+            let commit = all.refs.get(head).cloned();
+            (all.kind, all.of.clone(), all.branch.clone(), commit)
+        };
+        let is_new = is_there(&|state| out(state) == out(&self.target));
+        let (kind, of, branch, commit) = out(if is_new { &self.target } else { old });
+        let mut refs = names(|state| &state.refs);
+        refs.remove(head);
+        refs.extend(commit.map(|commit| (head.to_vec(), commit)));
+        Snapshot {
+            kind,
+            of,
+            branch,
+            refs,
+            own: names(|state| &state.own),
+            files: names(|state| &state.files),
+        }
+    }
 }
 
 /// `base` is the last state that both had. `choice` is what a person said.
@@ -326,7 +404,7 @@ pub fn is_own(name: &[u8]) -> bool {
                     .iter()
                     .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
         }
-        None => name == b"exclude",
+        None => name == b"exclude" || name == SHALLOW,
     }
 }
 
@@ -355,6 +433,43 @@ pub fn unpack(mut data: &[u8]) -> Result<Vec<&[u8]>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_knows_where_it_stopped() {
+        let old = files(&[("x", "1"), ("y", "1"), ("z", "1")]);
+        // `x` changed here and `z` there, so each side gets one.
+        let here = files(&[("x", "2"), ("y", "1"), ("z", "1")]);
+        let there = files(&[("x", "1"), ("y", "1"), ("z", "2")]);
+        let target = files(&[("x", "2"), ("y", "1"), ("z", "2")]);
+        let sent = Sent {
+            mark: b"m".to_vec(),
+            target: target.clone(),
+            before: [here.clone(), there.clone()],
+        };
+        assert_eq!(Sent::read(&sent.write()), Ok(sent.clone()));
+        let base = |now, is_whole| sent.base(Some(&old), now, is_whole);
+        assert_eq!(base([&here, &there], [false; 2]), old);
+        assert_eq!(base([&here, &target], [false; 2]), here);
+        assert_eq!(base([&here, &there], [true; 2]), target);
+        // `x` went on here after the other side got it: no question.
+        let on = files(&[("x", "3"), ("y", "1"), ("z", "1")]);
+        let base = base([&on, &target], [false, true]);
+        let all = files(&[("x", "3"), ("y", "1"), ("z", "2")]);
+        assert_eq!(
+            plan(Some(&base), &on, &target, None),
+            Plan::Make(Box::new(all))
+        );
+        assert_eq!(plan(Some(&old), &on, &target, None), Plan::Stop(Why::Both));
+        // A new project that is there now, or not yet.
+        let new = Sent {
+            mark: Bytes::new(),
+            target: here.clone(),
+            before: [here.clone(), Snapshot::default()],
+        };
+        assert_eq!(new.base(None, [&on, &here], [false, true]), here);
+        let none = Snapshot::default();
+        assert_eq!(new.base(None, [&on, &none], [false; 2]).kind, Kind::Absent);
+    }
 
     fn files(names: &[(&str, &str)]) -> Snapshot {
         let each =

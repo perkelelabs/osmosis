@@ -9,7 +9,7 @@ use crate::compare::Bytes;
 use crate::sync::{pack, unpack};
 
 /// Both computers must have the same one.
-pub const VERSION: &[u8] = b"4";
+pub const VERSION: &[u8] = b"5";
 /// Bytes in a second for a long message: a laptop is often on a slow uplink, with other work on it.
 const SPEED: f64 = 2_000_000.0;
 const SHORT: usize = 1 << 19;

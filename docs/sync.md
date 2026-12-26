@@ -49,6 +49,13 @@ deletes stays on the other one, because the agents remove old ones by themselves
 - After the write it reads the project again and checks each thing that it wrote.
 - What was replaced stays for 30 days in `~/.local/state/osmosis/undo`, and the old commits in `refs/osmosis/undo`.
   An undo can be undone, and goes to the other computer like each other change.
+- Each write has a mark. After a cut at any moment the next run knows which files each side got, so half of a write
+  is not a question for a person.
+- A file is exchanged in one step and the old one is looked at once more after that. What an editor saved in the last
+  moment goes back to its place.
+- `nothing_is_lost_when_it_is_killed_all_the_time` in `tests/sync.rs` writes on both sides while the sync is killed.
+  `OSMOSIS_TORTURE=45 OSMOSIS_SEEDS=8 OSMOSIS_FIRST_SEED=100` runs it longer and with other numbers. It kills
+  programs, not the power.
 - A new project that was cut off in the middle starts again. It never looks like a whole one.
 - It stops before the disk is full, with 1 GB left.
 - Nothing that a project names (hooks, filters) runs.
@@ -90,5 +97,6 @@ agents at work:
 
 A repository that lost its parts, such as a worktree of another computer: only its files are synced.
 
-Sparse checkouts, projects that borrow objects from another one, new commits of shallow clones. It says so.
+Sparse checkouts, clones without all files (`--filter`), projects that borrow objects from another one. The monitor
+lists them, and nobody is asked to do anything.
 Before macOS can run the service, it needs another way than inotify; `osmosis sync` works there with a timer.
