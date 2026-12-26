@@ -98,8 +98,9 @@ fn objects(
     if new.is_empty() {
         return Ok(None);
     }
+    const PART: &str = "has only a part of the history: its commits are not synced";
     if layout.common.join("shallow").exists() {
-        return Err("has only a part of the history: its commits are not synced".into());
+        return Err(PART.into());
     }
     let mut wanted = String::new();
     for commit in new {
@@ -120,7 +121,17 @@ fn objects(
         let file = fs::File::create(&new).map_err(at(&new))?;
         private(&new)?;
         let args = ["pack-objects", "--revs", "--stdout", "-q"];
-        git.run_to(&args, Some(wanted.as_bytes()), file.into())?;
+        let done = git.run_to(&args, Some(wanted.as_bytes()), file.into());
+        done.map_err(|error| {
+            let _ = fs::remove_dir_all(&dir);
+            // Without some files: they would come from its server.
+            let filter = [
+                "config",
+                "--get-regexp",
+                r"^remote\..*\.(promisor|partialclonefilter)$",
+            ];
+            git.run(&filter, None).map_or(error, |_| PART.into())
+        })?;
         fs::rename(&new, &path).map_err(at(&path))?;
     }
     let size = fs::metadata(&path).map_err(at(&path))?.len();

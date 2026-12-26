@@ -792,6 +792,36 @@ fn a_large_project_goes_in_parts() {
     assert_eq!(two.all(&[]), (0, String::new()));
 }
 
+/// git must not get the rest from the server for the sync.
+#[test]
+fn a_clone_without_all_files_stays_as_it_is() {
+    let two = Two::new("filter");
+    let server = two.0.join("server");
+    new_project(&server);
+    write(&server.join("file"), "second");
+    commit(&server);
+    git(&server, &["config", "uploadpack.allowFilter", "true"]);
+    let from = format!("file://{}", server.display());
+    git(
+        &two.dev("a", ""),
+        &["clone", "-q", "--filter=blob:none", &from, "x"],
+    );
+    let packs = || {
+        fs::read_dir(two.dev("a", "x/.git/objects/pack"))
+            .unwrap()
+            .count()
+    };
+    let before = packs();
+    let (code, text) = two.all(&[]);
+    assert_eq!(code, 1);
+    assert!(
+        text.contains("x: here: has only a part of the history"),
+        "{text}"
+    );
+    assert_eq!(packs(), before);
+    assert!(!two.dev("b", "x").exists());
+}
+
 /// A note never, and a question once, also when the program starts again.
 #[cfg(target_os = "linux")]
 #[test]

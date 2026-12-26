@@ -424,6 +424,8 @@ impl Git<'_> {
             .env_remove("GIT_INDEX_FILE")
             .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0")
+            // A clone without all files would get them from its server, into the project of the user.
+            .env("GIT_NO_LAZY_FETCH", "1")
             .env("LC_ALL", "C");
         for who in ["AUTHOR", "COMMITTER"] {
             command
