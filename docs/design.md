@@ -68,11 +68,33 @@ side is kept.
 - **Conversation of agy.** A copy through the backup function of SQLite, only while it is not open on the
   receiver. The longer one wins, as today.
 
-## No lazy loading
+## Which computer has what
 
-Each computer has all projects completely. Decided on 2026-12-26: with a project that loads when it is needed,
-a search through `~/dev` either finds nothing in it, or stops until all of it has loaded. All of `~/dev` without
-builds is about 32 GB.
+The directory decides. Decided on 2026-12-26. One file, the same on each computer, has the groups and the
+rules. The names here are examples:
+
+```toml
+[groups]
+mac = ["mmm"]
+linux = ["x", "main"]
+
+[dirs]
+"mac" = ["mac"]        # ~/dev/mac only goes to the Macs
+"linux" = ["linux"]
+"*" = ["mac", "linux"] # all the rest
+```
+
+- The longest directory that fits wins. A computer that is not in the rule never gets the files, only the
+  rule.
+- A project that is moved to another directory follows the rule of the new one. A computer that is no longer in
+  it removes its copy only when each computer in the new rule has confirmed the same state, and the copy stays
+  among the replaced files for 30 days.
+- A new computer is added to a group and gets the directories of that group.
+- Two computers of a group must be awake at the same time to exchange a project, or a third one of the group
+  that always runs has it in between. With only laptops in a group there is none.
+- What a computer has, it has completely. There is no lazy loading: a search through `~/dev` would find
+  nothing in a missing project, or stop until all of it has loaded.
+- Conversations go with their project: those of `~/dev/mac` only go to the Macs.
 
 ## Safety
 
