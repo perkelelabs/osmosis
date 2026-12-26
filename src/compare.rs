@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The first field of a state, with its version.
-const MAGIC: &[u8] = b"tandem-state 1";
+const MAGIC: &[u8] = b"osmosis-state1";
 
 /// A path or a name as the file system and git have it: it need not be UTF-8.
 pub type Bytes = Vec<u8>;
@@ -197,7 +197,7 @@ impl State {
         let mut fields = data.split(|byte| *byte == 0);
         let mut next = || fields.next().ok_or("the state is cut off");
         if next()? != MAGIC {
-            return Err("the answer is no state of this version of tandem".into());
+            return Err("the answer is no state of this version of osmosis".into());
         }
         let mut state = Self::default();
         let mut last: Option<(Bytes, Unit)> = None;

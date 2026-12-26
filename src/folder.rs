@@ -640,7 +640,7 @@ mod tests {
         let old = Table::from([(b"a".to_vec(), entry("1")), (b"b".to_vec(), entry("1"))]);
         let new = Table::from([(b"b/c".to_vec(), entry("2")), (b"b".to_vec(), entry("2"))]);
         assert_eq!(read_table(&write_table(&new)).unwrap(), new);
-        let path = std::env::temp_dir().join(format!("tandem-base-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("osmosis-base-{}", std::process::id()));
         let mut all = Base::load(path.clone());
         all.change(old.clone()).unwrap();
         let sent = read_table(&write_table(&changes(&old, &new))).unwrap();

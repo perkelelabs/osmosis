@@ -1,4 +1,4 @@
-# tandem: the same projects and conversations on each computer
+# osmosis: the same projects and conversations on each computer
 
 Status: in use between two computers since 2026-12-26, in the place of Syncthing: [sync](sync.md),
 [versions of everything](keep.md), [compare](compare.md). This is the design from before it was built, with what
@@ -44,7 +44,7 @@ simple scan is enough to find changes. A watch can make it faster, but correctne
 
 The unit is a **project**, not a file. A project moves from one consistent state to another, or not at all.
 
-For each project and each pair of computers, tandem remembers the last state that both had (the base):
+For each project and each pair of computers, osmosis remembers the last state that both had (the base):
 
 | Here | There | Result |
 |---|---|---|
@@ -59,7 +59,7 @@ side is kept.
 ## Kinds of data
 
 - **Git project.** Commits travel with git's own protocol, and the refs of the other computer arrive under
-  `refs/tandem/<computer>/`. A branch moves only forward. What is not committed (changed, new and staged files,
+  `refs/osmosis/<computer>/`. A branch moves only forward. What is not committed (changed, new and staged files,
   and `.env`) travels as files, together with the commit that it belongs to. The index, locks, hooks and
   worktree entries stay on their computer. What git ignores stays too, except `.env*`. Git is asked at each scan,
   so there is no list to keep.
@@ -104,7 +104,7 @@ linux = ["x"]
 Decided on 2026-12-26: a few computers in different datacenters have everything, so that any of them can take
 the place of `main`. Most of them are **data computers**: they only have the data and run no agents.
 
-- A data computer has only tandem: no PyTTY, no agents, no tokens of `tokenhub`, no builds. It needs a disk and
+- A data computer has only osmosis: no PyTTY, no agents, no tokens of `tokenhub`, no builds. It needs a disk and
   little else, so it is cheap, and there is little to break into. It never runs anything from a project, also
   no git hooks.
 - It has no working copies that a person edits, so it never makes a change of its own and never a conflict. It
@@ -128,11 +128,11 @@ the place of `main`. Most of them are **data computers**: they only have the dat
 - Before a write: no git lock, no running git command, and the files still have the state of the plan. Else it
   tries later.
 - New files are written to a temporary directory on the same disk, checked by hash, and renamed.
-- What a write replaces or deletes stays for 30 days, and `tandem undo <project>` brings it back.
+- What a write replaces or deletes stays for 30 days, and `osmosis undo <project>` brings it back.
 - When the disk is almost full it stops and says so, before a write fails.
 - If a plan deletes more than half of a project or empties it, it stops and asks.
 - A project directory that disappeared is a question, never "all files deleted".
-- `tandem status` and pytty show a peer that did not answer for an hour and each stopped project. A crash is
+- `osmosis status` and pytty show a peer that did not answer for an hour and each stopped project. A crash is
   a message too: silence is never good news.
 
 ## Parts
@@ -140,18 +140,18 @@ the place of `main`. Most of them are **data computers**: they only have the dat
 - A pure core in Rust: states in, plan out. It does no I/O, so tests can run each combination, and random
   histories of two and three computers.
 - Scan and apply: small, with tests on real directories and real git.
-- Transport: standard input and output of `tandem serve` on the other computer. `tyttyy` can carry it with the
+- Transport: standard input and output of `osmosis serve` on the other computer. `tyttyy` can carry it with the
   identity check and the device list that exist, or ssh. No port of its own.
 
 ## Order
 
-1. Done: core, scan and `tandem compare`: only reads.
+1. Done: core, scan and `osmosis compare`: only reads.
 2. Done: two-way for all projects.
-3. Done: conversations of Claude, Codex and agy. Syncthing is off, and `peti-sync move` uses tandem.
+3. Done: conversations of Claude, Codex and agy. Syncthing is off, and `peti-sync move` uses osmosis.
 4. More than two computers: the groups above, and data computers.
 
 ## Not solved yet
 
 - A conversation on a Mac: its directory name has the path of the home (`-Users-` instead of `-home-`).
-- 102 of the git projects at the top of `~/dev` have no remote. tandem makes copies, but it is not a backup:
+- 102 of the git projects at the top of `~/dev` have no remote. osmosis makes copies, but it is not a backup:
   `main` and `x` still need one.

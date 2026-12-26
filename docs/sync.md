@@ -1,15 +1,15 @@
 # The same projects and conversations on two computers
 
 ```sh
-tandem sync --watch -- koppi run main --      # runs on: each change is on the other computer within seconds
-tandem status                                 # what needs a person
-tandem sync --use here PROJECT -- koppi run main --   # after a stop: this side counts, or --use there
-tandem undo PROJECT                           # bring back what the last sync replaced here
-tandem sync --dry-run -- koppi run main --    # only say what it would do
+osmosis sync --watch -- koppi run main --      # runs on: each change is on the other computer within seconds
+osmosis status                                 # what needs a person
+osmosis sync --use here PROJECT -- koppi run main --   # after a stop: this side counts, or --use there
+osmosis undo PROJECT                           # bring back what the last sync replaced here
+osmosis sync --dry-run -- koppi run main --    # only say what it would do
 ```
 
-`scripts/install-sync.sh` installs the first one as the service `tandem-sync`, on one computer of the two. The
-other one only needs the program, in the same version. Everything goes through the command after `--`: tandem
+`scripts/install-sync.sh` installs the first one as the service `osmosis-sync`, on one computer of the two. The
+other one only needs the program, in the same version. Everything goes through the command after `--`: osmosis
 opens no port.
 
 ## What is synced
@@ -20,15 +20,15 @@ opens no port.
   staged there is only changed, not staged.
 - **Files in `~/dev` without git**, together by their first directory.
 - **Conversations** of Claude, Codex and agy (`src/folder.rs` has the directories). agy has live databases: `peti-sync agy`
-  of koppi makes whole copies, and tandem carries those.
+  of koppi makes whole copies, and osmosis carries those.
 
 A new project comes by itself. Not synced: builds and caches (`JUNK` in `src/lib.rs`), files above 1 GB, and the
-paths in `~/.config/tandem/left-out`, one below `~/dev` on each line. That file is only needed on the computer
+paths in `~/.config/osmosis/left-out`, one below `~/dev` on each line. That file is only needed on the computer
 with the service. Restart the service after a change.
 
 ## Who wins
 
-tandem remembers the last state that both had. What only one side changed since then goes to the other one, for
+osmosis remembers the last state that both had. What only one side changed since then goes to the other one, for
 each file, branch and tag by itself. So two agents can work on two branches, or on different files of one
 branch, on two computers. It stops the project, writes nothing and shows a notification when:
 
@@ -37,7 +37,7 @@ branch, on two computers. It stops the project, writes nothing and shows a notif
 - half of the files would go without a commit
 
 In a conversation usually one side only went on: the longer one stays. If both wrote, the newer one stays, the
-other one goes to `~/.local/state/tandem/folders/replaced` for 30 days, and a notification says so. A conversation that one side
+other one goes to `~/.local/state/osmosis/folders/replaced` for 30 days, and a notification says so. A conversation that one side
 deletes stays on the other one, because the agents remove old ones by themselves.
 
 ## Safety
@@ -46,12 +46,12 @@ deletes stays on the other one, because the agents remove old ones by themselves
 - All new files are written next to the project and checked by their hash first. A file that changed meanwhile
   stops the write.
 - After the write it reads the project again and checks each thing that it wrote.
-- What was replaced stays for 30 days in `~/.local/state/tandem/undo`, and the old commits in `refs/tandem/undo`.
+- What was replaced stays for 30 days in `~/.local/state/osmosis/undo`, and the old commits in `refs/osmosis/undo`.
   An undo can be undone, and goes to the other computer like each other change.
 - A new project that was cut off in the middle starts again. It never looks like a whole one.
 - It stops before the disk is full, with 1 GB left.
 - Nothing that a project names (hooks, filters) runs.
-- When the other computer does not answer for an hour, it says so. `tandem status` has the time of the last answer.
+- When the other computer does not answer for an hour, it says so. `osmosis status` has the time of the last answer.
 
 ## How it finds changes
 
@@ -67,7 +67,7 @@ changes all the time is sent every few seconds, not each time.
 Measured on 2026-12-26 between a laptop and a server, 206 projects and 117,000 files of conversations, with
 agents at work:
 
-| | Syncthing | tandem |
+| | Syncthing | osmosis |
 |---|---|---|
 | A file in a project is on the other side after | 10 to 31 s | 1 to 2 s |
 | A line in a conversation | 18 to 34 s | 4 to 5 s |
@@ -78,4 +78,4 @@ agents at work:
 ## Not synced
 
 Sparse checkouts, projects that borrow objects from another one, new commits of shallow clones. It says so.
-Before macOS can run the service, it needs another way than inotify; `tandem sync` works there with a timer.
+Before macOS can run the service, it needs another way than inotify; `osmosis sync` works there with a timer.

@@ -20,7 +20,7 @@ use crate::sync::{Kind, Snapshot, pack, unpack};
 
 const FREE_KB: u64 = 1024 * 1024;
 const DAYS: u64 = 30;
-const UNDO: &str = "refs/tandem/undo";
+const UNDO: &str = "refs/osmosis/undo";
 
 /// What a computer with `there` needs from this one to be as `target`. `here` is the hash of the state that
 /// the target was made of.
@@ -222,7 +222,7 @@ fn index(git: &Git, objects: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes a file of tandem itself, whole or not at all.
+/// Writes a file of osmosis itself, whole or not at all.
 pub fn replace(path: &Path, content: &[u8]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(at(dir))?;
@@ -269,7 +269,7 @@ fn undo_dir(place: &Place, name: &[u8]) -> PathBuf {
     place.state.join("undo").join(name_of(name))
 }
 
-/// Only one tandem at a time works on a project. Ends with the value.
+/// Only one osmosis at a time works on a project. Ends with the value.
 pub fn lock(state: &Path, name: &[u8], wait: bool) -> Result<fs::File, String> {
     let dir = state.join("lock");
     fs::create_dir_all(&dir).map_err(at(&dir))?;
@@ -280,7 +280,7 @@ pub fn lock(state: &Path, name: &[u8], wait: bool) -> Result<fs::File, String> {
         file.lock().map_err(at(&path))?;
     } else {
         file.try_lock()
-            .map_err(|_| format!("{LATER}another tandem works on it"))?;
+            .map_err(|_| format!("{LATER}another osmosis works on it"))?;
     }
     Ok(file)
 }
@@ -410,6 +410,7 @@ fn apply(
             dir = each.parent();
         }
     }
+    let mut placed = BTreeMap::new();
     for (name, part) in ready {
         unchanged(name)?;
         let path = project.join(os(name));
@@ -434,7 +435,9 @@ fn apply(
         if fs::symlink_metadata(&path).is_ok_and(|about| about.is_dir()) {
             remove_empty(&path).map_err(at(&path))?;
         }
+        let about = fs::symlink_metadata(&part).map_err(at(&part))?;
         fs::rename(&part, &path).map_err(at(&path))?;
+        placed.insert(name, written(&about));
     }
     if is_git {
         refs(&git, old, target)?;
@@ -442,9 +445,9 @@ fn apply(
         let head = |all: &Snapshot| all.refs.get(&b"HEAD"[..]).cloned();
         let is_worktree = target.kind == Kind::Worktree;
         if !target.branch.is_empty() && head(target).is_none() && !is_worktree {
-            git.run(&["read-tree", "--empty"], None)?;
+            set_index(&git, &["read-tree", "--empty"])?;
         } else if head(old) != head(target) || is_worktree || old.kind == Kind::Files {
-            git.run(&["reset", "-q"], None)?;
+            set_index(&git, &["reset", "-q"])?;
         }
         worktrees(&place.layout(name)?.common, project, old, target);
     }
@@ -455,12 +458,18 @@ fn apply(
     }
     let now = place.snapshot(name)?;
     // Anything else that differs is a new change, by somebody who works here now.
-    if let Some(what) = not_written(old, &now, target) {
+    let is_edited = |name: &Bytes| {
+        let about = fs::symlink_metadata(project.join(os(name))).ok();
+        placed
+            .get(name)
+            .is_some_and(|placed| about.is_none_or(|about| written(&about) != *placed))
+    };
+    if let Some(what) = not_written(old, &now, target, is_edited) {
         if is_new {
             replace(&marker, b"")?;
         }
         return Err(format!(
-            "it is not as on the other computer after the write: {what}. `tandem undo` brings the state before back"
+            "it is not as on the other computer after the write: {what}. `osmosis undo` brings the state before back"
         ));
     }
     clean(&git, &top);
@@ -489,6 +498,20 @@ fn without_junk(dir: &Path) {
     }
 }
 
+/// The branch has moved already: with the old index the next commit would take the new one back. So this
+/// waits for another git that has the index right now, such as `git status` of an editor.
+fn set_index(git: &Git, args: &[&str]) -> Result<(), String> {
+    for _ in 0..200 {
+        match git.run(args, None) {
+            Err(error) if error.contains("index.lock") => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            other => return other.map(|_| ()),
+        }
+    }
+    git.run(args, None).map(|_| ())
+}
+
 /// A branch that moved can be checked out in a linked worktree: its index is that of the old commit.
 fn worktrees(common: &Path, project: &Path, old: &Snapshot, target: &Snapshot) {
     for entry in fs::read_dir(common.join("worktrees"))
@@ -510,7 +533,7 @@ fn worktrees(common: &Path, project: &Path, old: &Snapshot, target: &Snapshot) {
             && path != project
             && path.join(".git").exists()
         {
-            let _ = Git::open(path).run(&["reset", "-q"], None);
+            let _ = set_index(&Git::open(path), &["reset", "-q"]);
         }
     }
 }
@@ -588,25 +611,36 @@ fn remove_empty(dir: &Path) -> std::io::Result<()> {
 }
 
 /// A part of `target` that `old` did not have, and that is not there now.
-fn not_written(old: &Snapshot, now: &Snapshot, target: &Snapshot) -> Option<String> {
+/// `is_edited` says if a file was written, and then changed by somebody else before this check.
+fn not_written(
+    old: &Snapshot,
+    now: &Snapshot,
+    target: &Snapshot,
+    is_edited: impl Fn(&Bytes) -> bool,
+) -> Option<String> {
     if (old.kind, &old.branch) != (target.kind, &target.branch)
         && (now.kind, &now.branch) != (target.kind, &target.branch)
     {
         return Some("the branch".into());
     }
-    for (old, now, target) in [
-        (&old.files, &now.files, &target.files),
-        (&old.refs, &now.refs, &target.refs),
-        (&old.own, &now.own, &target.own),
+    for (are_files, old, now, target) in [
+        (true, &old.files, &now.files, &target.files),
+        (false, &old.refs, &now.refs, &target.refs),
+        (false, &old.own, &now.own, &target.own),
     ] {
         for name in old.keys().chain(target.keys()) {
             let new = target.get(name);
-            if old.get(name) != new && now.get(name) != new {
+            if old.get(name) != new && now.get(name) != new && !(are_files && is_edited(name)) {
                 return Some(shown(name));
             }
         }
     }
     None
+}
+
+/// Differs when somebody wrote the file again, also in place.
+fn written(about: &fs::Metadata) -> (u64, u64, i64, i64) {
+    (about.ino(), about.len(), about.mtime(), about.mtime_nsec())
 }
 
 /// No directory on the way is a link: it could lead out of the project.
@@ -763,5 +797,54 @@ struct Directory(PathBuf);
 impl Drop for Directory {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_index_waits_for_another_git() {
+        let dir = std::env::temp_dir().join(format!("osmosis-index-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let git = Git::open(&dir);
+        git.run(&["init", "-q"], None).unwrap();
+        let lock = dir.join(".git/index.lock");
+        fs::write(&lock, "").unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(400));
+                fs::remove_file(&lock).unwrap();
+            });
+            set_index(&git, &["read-tree", "--empty"]).unwrap();
+        });
+        assert!(dir.join(".git/index").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_edit_after_the_write_is_no_fault() {
+        let with = |content: &[u8]| {
+            let mut all = Snapshot {
+                kind: Kind::Project,
+                ..Snapshot::default()
+            };
+            all.files.insert(b"file".to_vec(), content.to_vec());
+            all
+        };
+        let [old, target, edited] = [&b"old"[..], b"new", b"edited"].map(with);
+        assert_eq!(not_written(&old, &target, &target, |_| false), None);
+        assert_eq!(not_written(&old, &edited, &target, |_| true), None);
+        assert!(not_written(&old, &edited, &target, |_| false).is_some());
+        assert!(not_written(&old, &old, &target, |_| false).is_some());
+
+        let path = std::env::temp_dir().join(format!("osmosis-written-{}", std::process::id()));
+        fs::write(&path, "new").unwrap();
+        let before = written(&fs::symlink_metadata(&path).unwrap());
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(&path, "abc").unwrap();
+        assert_ne!(before, written(&fs::symlink_metadata(&path).unwrap()));
+        fs::remove_file(&path).unwrap();
     }
 }

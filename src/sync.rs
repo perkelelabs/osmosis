@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::compare::Bytes;
 
-const MAGIC: &[u8] = b"tandem-project 2";
+const MAGIC: &[u8] = b"osmosis-project2";
 /// A project that loses this many files, and more than half, without a commit, stops.
 const MANY: usize = 10;
 
@@ -261,7 +261,7 @@ impl Snapshot {
         let mut fields = data.split(|byte| *byte == 0);
         let mut next = || fields.next().ok_or("the snapshot is cut off");
         if next()? != MAGIC {
-            return Err("the answer is no snapshot of this version of tandem".into());
+            return Err("the answer is no snapshot of this version of osmosis".into());
         }
         let kind = match next()? {
             b"absent" => Kind::Absent,

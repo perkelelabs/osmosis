@@ -53,7 +53,7 @@ pub(crate) fn at(path: &Path) -> impl Fn(std::io::Error) -> String {
 #[derive(Clone)]
 pub struct Place {
     pub root: PathBuf,
-    /// Where tandem keeps what it knows.
+    /// Where osmosis keeps what it knows.
     pub state: PathBuf,
     /// Paths below the root that are not synced.
     pub left_out: BTreeSet<Bytes>,

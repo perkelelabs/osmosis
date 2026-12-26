@@ -1,16 +1,16 @@
 # Versions of everything
 
 `git-home` (`~/dev/git-home`) pushes the commits of all own projects to the own git server. What is not committed is
-not in it. `tandem keep` makes a version of that too: a timer runs it every five minutes, for all git projects in
+not in it. `osmosis keep` makes a version of that too: a timer runs it every five minutes, for all git projects in
 `~/dev`, whoever changed them, and then `git-home`, which sends the versions along.
 
 | Command | Does |
 |---|---|
-| `tandem keep` | Commits the files as they are now, also new ones, to `refs/keep/<computer>/main` in the project |
-| `tandem unkept` | Lists the directories in `~/dev` that are in no git project: these have no versions |
+| `osmosis keep` | Commits the files as they are now, also new ones, to `refs/keep/<computer>/main` in the project |
+| `osmosis unkept` | Lists the directories in `~/dev` that are in no git project: these have no versions |
 
 `keep` does not touch the branch, the index or the files, runs no hooks, and makes nothing when nothing changed.
-It remembers in `~/.cache/tandem/keep` what it saw last, and leaves a project without a change alone: `git add` would set
+It remembers in `~/.cache/osmosis/keep` what it saw last, and leaves a project without a change alone: `git add` would set
 the time of all objects of its uncommitted files again, and Syncthing would send these to the other computers each time.
 What git ignores is not kept, and new files above 20 MB are left out and named.
 

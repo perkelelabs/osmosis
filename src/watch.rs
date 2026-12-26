@@ -158,7 +158,7 @@ impl Watcher {
             if error.kind() == std::io::ErrorKind::StorageFull && !self.is_full {
                 self.is_full = true;
                 eprintln!(
-                    "tandem: more directories than fs.inotify.max_user_watches: slower there"
+                    "osmosis: more directories than fs.inotify.max_user_watches: slower there"
                 );
             }
             return false;

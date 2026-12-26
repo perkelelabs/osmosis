@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use tandem::{Kept, LARGE, find, keep, keep_changed};
+use osmosis::{Kept, LARGE, find, keep, keep_changed};
 
 struct Dir(PathBuf);
 
@@ -11,7 +11,7 @@ impl Dir {
     fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let name = format!(
-            "tandem-{}-{}",
+            "osmosis-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
@@ -90,7 +90,7 @@ fn keeps_what_is_not_committed_and_changes_nothing() {
     assert!(
         !rest
             .into_iter()
-            .any(|e| e.file_name().to_string_lossy().contains("tandem"))
+            .any(|e| e.file_name().to_string_lossy().contains("osmosis"))
     );
 
     assert_eq!(keep(&project, "box").unwrap(), Kept::Same);

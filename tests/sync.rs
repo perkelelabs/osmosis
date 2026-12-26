@@ -8,7 +8,7 @@ struct Two(PathBuf);
 /// The project of one of two computers, each a home directory.
 impl Two {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("tandem-sync-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("osmosis-sync-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("a/dev/p")).unwrap();
         fs::create_dir_all(dir.join("b/dev")).unwrap();
@@ -41,7 +41,7 @@ impl Two {
     }
 
     fn run(&self, args: &[&str]) -> (i32, String) {
-        let program = Path::new(env!("CARGO_BIN_EXE_tandem"));
+        let program = Path::new(env!("CARGO_BIN_EXE_osmosis"));
         let path = std::env::var("PATH").unwrap();
         let path = format!("{}:{path}", program.parent().unwrap().display());
         let out = Command::new(program)
@@ -268,7 +268,7 @@ fn what_git_ignores_here_is_kept_when_it_is_replaced() {
     assert_eq!(two.sync(&[]).1, "p: given\n");
     assert_eq!(read(&two.b("build")), "theirs");
     let mut found = false;
-    let mut left = vec![two.0.join("b/.local/state/tandem/undo")];
+    let mut left = vec![two.0.join("b/.local/state/osmosis/undo")];
     while let Some(dir) = left.pop() {
         for entry in fs::read_dir(dir).unwrap().flatten() {
             if entry.path().is_dir() {
@@ -340,7 +340,7 @@ fn the_timer_is_quiet_without_a_network() {
     assert_eq!(two.all(&["--timer"]), (0, String::new()));
     assert_eq!(two.run(&["status"]).0, 0);
     assert_eq!(two.run(&["sync", "--timer", "--", "false"]).0, 0);
-    fs::remove_file(two.0.join("a/.local/state/tandem/reached")).unwrap();
+    fs::remove_file(two.0.join("a/.local/state/osmosis/reached")).unwrap();
     assert_eq!(two.run(&["sync", "--timer", "--", "false"]).0, 1);
     let (code, text) = two.run(&["status"]);
     assert_eq!(code, 1);
@@ -370,7 +370,7 @@ fn new_projects_come_and_those_left_out_do_not() {
     write(&two.dev("a", "notes/deep/one"), "1");
     write(&two.dev("b", "README"), "root");
     write(
-        &two.0.join("a/.config/tandem/left-out"),
+        &two.0.join("a/.config/osmosis/left-out"),
         "# mine\nold\ngroup/old/\n",
     );
     let (code, text) = two.all(&[]);
@@ -513,8 +513,11 @@ fn a_new_project_that_was_cut_off_starts_again() {
     new_project(&two.dev("a", "x"));
     // As after a power failure: half of the project, and the mark that it is not whole.
     write(&two.dev("b", "x/half"), "x");
-    let marker = tandem::apply::name_of(b"x");
-    write(&two.0.join("b/.local/state/tandem/making").join(marker), "");
+    let marker = osmosis::apply::name_of(b"x");
+    write(
+        &two.0.join("b/.local/state/osmosis/making").join(marker),
+        "",
+    );
     let (code, text) = two.all(&[]);
     assert_eq!((code, &text[..]), (0, "x: given\n"));
     assert_eq!(state(&two.dev("a", "x")), state(&two.dev("b", "x")));
@@ -603,7 +606,7 @@ struct Watch(std::process::Child);
 #[cfg(target_os = "linux")]
 impl Watch {
     fn start(two: &Two) -> Self {
-        let program = Path::new(env!("CARGO_BIN_EXE_tandem"));
+        let program = Path::new(env!("CARGO_BIN_EXE_osmosis"));
         let path = std::env::var("PATH").unwrap();
         let path = format!("{}:{path}", program.parent().unwrap().display());
         let child = Command::new(program)
@@ -617,7 +620,9 @@ impl Watch {
 
     fn until(what: &str, done: impl Fn() -> bool) {
         for _ in 0..200 {
-            if done() {
+            // In the middle of a write git finds no commit yet, and the test ends with a panic.
+            let done = std::panic::AssertUnwindSafe(&done);
+            if std::panic::catch_unwind(done).unwrap_or(false) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));

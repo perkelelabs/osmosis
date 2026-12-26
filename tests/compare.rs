@@ -6,7 +6,7 @@ struct Two(PathBuf);
 
 impl Two {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("tandem-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("osmosis-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("a/dev")).unwrap();
         fs::create_dir_all(dir.join("b/dev")).unwrap();
@@ -32,7 +32,7 @@ impl Two {
     }
 
     fn compare(&self) -> (i32, String) {
-        let program = Path::new(env!("CARGO_BIN_EXE_tandem"));
+        let program = Path::new(env!("CARGO_BIN_EXE_osmosis"));
         let path = std::env::var("PATH").unwrap();
         let path = format!("{}:{path}", program.parent().unwrap().display());
         let out: Output = Command::new(program)
@@ -141,7 +141,7 @@ fn differences_are_listed() {
 fn a_failure_there_is_not_an_empty_computer() {
     let two = Two::new("fail");
     project(&two.a("p"));
-    let program = env!("CARGO_BIN_EXE_tandem");
+    let program = env!("CARGO_BIN_EXE_osmosis");
     for other in [&["false"][..], &["echo"], &["true"], &["/none"]] {
         let out = Command::new(program)
             .args(["compare", "--"])

@@ -167,7 +167,7 @@ pub fn keep(project: &Path, host: &str) -> Result<Kept, String> {
     let name = format!("refs/keep/{host}/{worktree}");
 
     // A copy of the index knows which files did not change, so git does not read them again.
-    let index = Temporary(dir.join(format!("tandem-index-{}", std::process::id())));
+    let index = Temporary(dir.join(format!("osmosis-index-{}", std::process::id())));
     match fs::copy(dir.join("index"), &index.0) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             return Err(format!("index: {error}"));
@@ -406,8 +406,8 @@ impl Git<'_> {
             .env("LC_ALL", "C");
         for who in ["AUTHOR", "COMMITTER"] {
             command
-                .env(format!("GIT_{who}_NAME"), "tandem")
-                .env(format!("GIT_{who}_EMAIL"), "tandem@localhost");
+                .env(format!("GIT_{who}_NAME"), "osmosis")
+                .env(format!("GIT_{who}_EMAIL"), "osmosis@localhost");
         }
         if let Some(index) = self.index {
             command.env("GIT_INDEX_FILE", index);

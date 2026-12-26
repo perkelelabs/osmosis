@@ -1,4 +1,4 @@
-//! `tandem sync`, the `tandem serve` that answers it, `status` and `undo`.
+//! `osmosis sync`, the `osmosis serve` that answers it, `status` and `undo`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tandem::apply;
-use tandem::compare::Bytes;
-use tandem::folder::{self, Entry, FOLDERS, Folder, Local, PART, Step, Table};
-use tandem::link::{self, Failed, Link, VERSION};
-use tandem::project::{LATER, Place, Seen};
-use tandem::sync::{Kind, Plan, Snapshot, Use, Why, is_safe, pack, plan, unpack};
+use osmosis::apply;
+use osmosis::compare::Bytes;
+use osmosis::folder::{self, Entry, FOLDERS, Folder, Local, PART, Step, Table};
+use osmosis::link::{self, Failed, Link, VERSION};
+use osmosis::project::{LATER, Place, Seen};
+use osmosis::sync::{Kind, Plan, Snapshot, Use, Why, is_safe, pack, plan, unpack};
 
 use crate::text;
 
@@ -36,7 +36,7 @@ fn home() -> Result<PathBuf, String> {
 
 fn place() -> Result<Place, String> {
     let home = home()?;
-    let list = home.join(".config/tandem/left-out");
+    let list = home.join(".config/osmosis/left-out");
     let list = match fs::read(&list) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             return Err(format!("{}: {error}", list.display()));
@@ -45,7 +45,7 @@ fn place() -> Result<Place, String> {
     };
     let lines = list.split(|byte| *byte == b'\n').map(<[u8]>::trim_ascii);
     let lines = lines.filter(|line| !line.is_empty() && !line.starts_with(b"#"));
-    let state = home.join(".local/state/tandem");
+    let state = home.join(".local/state/osmosis");
     fs::create_dir_all(&state).map_err(|error| format!("{}: {error}", state.display()))?;
     Ok(Place {
         root: home.join("dev"),
@@ -63,7 +63,7 @@ fn id(place: &Place) -> Result<String, String> {
         return Ok(id);
     }
     let about = format!("{}{}", std::process::id(), now().as_nanos());
-    let id = format!("{}-{}", tandem::host(), apply::name_of(about.as_bytes()));
+    let id = format!("{}-{}", osmosis::host(), apply::name_of(about.as_bytes()));
     apply::replace(&path, id.as_bytes())?;
     Ok(id)
 }
@@ -81,7 +81,7 @@ struct Server {
     peer: String,
     folders: HashMap<Bytes, Local>,
     #[cfg(target_os = "linux")]
-    watcher: Option<tandem::watch::Watcher>,
+    watcher: Option<osmosis::watch::Watcher>,
 }
 
 pub fn serve() -> Result<ExitCode, String> {
@@ -112,7 +112,7 @@ impl Server {
         let text = |hash: &[u8]| String::from_utf8_lossy(hash).into_owned();
         match (*what, rest) {
             (b"hello", [version, ..]) if *version != VERSION => {
-                Err("the two computers have different versions of tandem".into())
+                Err("the two computers have different versions of osmosis".into())
             }
             (b"hello", [_, peer, left_out]) => {
                 self.peer = text(peer);
@@ -174,7 +174,7 @@ impl Server {
                 if let Some(watcher) = &mut self.watcher {
                     return Ok(watcher.wait(Duration::from_secs(seconds))?.write());
                 }
-                let watcher = tandem::watch::Watcher::open(place.clone(), home()?)?;
+                let watcher = osmosis::watch::Watcher::open(place.clone(), home()?)?;
                 let count = watcher.count().to_string();
                 self.watcher = Some(watcher);
                 Ok(count.into_bytes())
@@ -317,7 +317,7 @@ pub fn sync(what: What, other: &[String]) -> Result<ExitCode, String> {
         }
         Err(Failed::Here(error)) => vec![error],
         Err(Failed::Away(error)) => {
-            eprintln!("tandem: the other computer does not answer: {error}");
+            eprintln!("osmosis: the other computer does not answer: {error}");
             // A laptop is often without a network. Only a long time is a problem.
             if is_timer && !is_away_long(&state) {
                 return Ok(ExitCode::SUCCESS);
@@ -326,7 +326,7 @@ pub fn sync(what: What, other: &[String]) -> Result<ExitCode, String> {
         }
     };
     for problem in &problems {
-        eprintln!("tandem: {}", problem.replace(LATER, ""));
+        eprintln!("osmosis: {}", problem.replace(LATER, ""));
     }
     if is_all {
         tell(&state, &problems, is_timer);
@@ -372,14 +372,14 @@ fn turn(place: &Place) -> Result<String, String> {
 /// Runs on, and does each change within seconds.
 #[cfg(target_os = "linux")]
 pub fn watch(other: &[String]) -> Result<ExitCode, String> {
+    use osmosis::watch::Watcher;
     use std::sync::mpsc;
-    use tandem::watch::Watcher;
 
     let place = place()?;
     let state = place.state.clone();
     let _only = apply::lock(&state, b"watch", false).map_err(|_| "it runs already")?;
     let mut watcher = Watcher::open(place, home()?)?;
-    eprintln!("tandem: watches {} directories here", watcher.count());
+    eprintln!("osmosis: watches {} directories here", watcher.count());
     let (send, changes) = mpsc::channel();
     let mine = send.clone();
     std::thread::spawn(move || {
@@ -396,7 +396,7 @@ pub fn watch(other: &[String]) -> Result<ExitCode, String> {
         let start = std::time::Instant::now();
         match watch_once(other, session, &send, &changes) {
             Failed::Here(error) => return Err(error),
-            Failed::Away(error) => eprintln!("tandem: {AWAY}: {error}"),
+            Failed::Away(error) => eprintln!("osmosis: {AWAY}: {error}"),
         }
         // The connection was there: probably it is soon again.
         wait = if start.elapsed().as_secs() > 60 {
@@ -413,7 +413,7 @@ pub fn watch(other: &[String]) -> Result<ExitCode, String> {
 }
 
 #[cfg(target_os = "linux")]
-type Heard = (u32, Result<tandem::watch::Changes, String>);
+type Heard = (u32, Result<osmosis::watch::Changes, String>);
 
 /// Until the connection ends.
 #[cfg(target_os = "linux")]
@@ -441,7 +441,7 @@ fn watch_once(
     let mut link = ears.link;
     // From here on no change there is missed: then a run that looks at all.
     match link.ask(&[b"watch", b"0"]) {
-        Ok(count) => eprintln!("tandem: and {} there", text(&count)),
+        Ok(count) => eprintln!("osmosis: and {} there", text(&count)),
         Err(error) => return error,
     }
     let send = send.clone();
@@ -450,7 +450,7 @@ fn watch_once(
     std::thread::spawn(move || {
         while !is_end_of_all.load(Ordering::Relaxed) {
             let done = link.ask(&[b"watch", b"60"]).and_then(|data| {
-                let changes = tandem::watch::Changes::read(&data);
+                let changes = osmosis::watch::Changes::read(&data);
                 changes.map_err(Failed::Here)
             });
             let done = done.map_err(|error| match error {
@@ -576,7 +576,7 @@ impl Worker {
         *due = time.min(*due);
     }
 
-    fn note(&mut self, changes: tandem::watch::Changes) {
+    fn note(&mut self, changes: osmosis::watch::Changes) {
         if changes.all {
             self.plan(Task::All);
         }
@@ -641,7 +641,7 @@ fn tell(state: &Path, problems: &[String], is_timer: bool) {
         let since = if since == 0 { now().as_secs() } else { since };
         let is_due = !line.contains(LATER) || now().as_secs().saturating_sub(since) >= HOUR;
         if is_timer && !told && !old.contains_key(&line[..]) {
-            eprintln!("tandem: {}", line.replace(LATER, ""));
+            eprintln!("osmosis: {}", line.replace(LATER, ""));
         }
         if is_due && !told {
             new.push(line.replace(LATER, ""));
@@ -661,10 +661,10 @@ fn tell(state: &Path, problems: &[String], is_timer: bool) {
 fn notify(lines: &[String]) {
     let mut shown = lines[..lines.len().min(5)].join("\n");
     if lines.len() > 5 {
-        shown += &format!("\nand {} more: tandem status", lines.len() - 5);
+        shown += &format!("\nand {} more: osmosis status", lines.len() - 5);
     }
     let _ = Command::new("notify-send")
-        .args(["--app-name=tandem", "--", "Sync needs you", &shown])
+        .args(["--app-name=osmosis", "--", "Sync needs you", &shown])
         .status();
 }
 
@@ -929,7 +929,7 @@ impl Client {
                         Why::Gone => "its repository is gone on one computer",
                     }
                     .to_owned()
-                        + ". Nothing was written. `tandem sync --use here` or `--use there` decides",
+                        + ". Nothing was written. `osmosis sync --use here` or `--use there` decides",
                 ));
             }
         };
@@ -1178,13 +1178,13 @@ impl Client {
             (done, kept.display().to_string())
         } else {
             let put = self.link.ask(&question(b"keep"))?;
-            let kept = "~/.local/state/tandem/folders/replaced there";
+            let kept = "~/.local/state/osmosis/folders/replaced there";
             (first(&put)? == [1], kept.to_owned())
         };
         if done {
             let name = text(name);
             let line = format!("{name} changed on both. The newer one stays, the other is {kept}");
-            eprintln!("tandem: {line}");
+            eprintln!("osmosis: {line}");
             if self.is_timer {
                 notify(&[line]);
             }

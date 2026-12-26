@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Installs build/tandem and its timer on this computer. Can run again.
+# Installs build/osmosis and its timer on this computer. Can run again.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-sudo install -m755 build/tandem /usr/local/bin/tandem
-sudo install -m644 -t /etc/systemd/user systemd/tandem.service systemd/tandem.timer
+sudo install -m755 build/osmosis /usr/local/bin/osmosis
+sudo install -m644 -t /etc/systemd/user systemd/osmosis.service systemd/osmosis.timer
 systemctl --user daemon-reload
-systemctl --user enable --now tandem.timer
+systemctl --user enable --now osmosis.timer

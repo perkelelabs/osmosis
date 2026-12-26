@@ -1,12 +1,12 @@
 # What differs between two computers
 
 ```sh
-tandem compare -- koppi run main --    # ~/dev here and ~/dev there
-tandem compare -- ssh box
-tandem compare --all -- ssh box        # each file, and what was not looked at
+osmosis compare -- koppi run main --    # ~/dev here and ~/dev there
+osmosis compare -- ssh box
+osmosis compare --all -- ssh box        # each file, and what was not looked at
 ```
 
-What is after `--` starts a program on the other computer, where `tandem` must be installed. It only reads, on both
+What is after `--` starts a program on the other computer, where `osmosis` must be installed. It only reads, on both
 computers, and does not write the index of git either. It ends with 0 when all is the same, with 1 on a difference
 and with 2 on an error. An answer that is cut off is an error, never an empty computer.
 

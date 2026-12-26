@@ -1,4 +1,4 @@
-//! Questions and answers over the standard input and output of `tandem serve` on another computer.
+//! Questions and answers over the standard input and output of `osmosis serve` on another computer.
 
 use std::io::{BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -64,7 +64,7 @@ impl Link {
         let away = |error: std::io::Error| Failed::Away(format!("{}: {error}", command[0]));
         let mut child = Command::new(&command[0])
             .args(&command[1..])
-            .args(["tandem", "serve"])
+            .args(["osmosis", "serve"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

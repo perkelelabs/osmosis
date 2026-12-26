@@ -6,7 +6,7 @@ StartLimitIntervalSec=0
 Nice=10
 IOSchedulingClass=idle
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
-ExecStart=%h/.local/bin/tandem sync --watch -- koppi run main --
+ExecStart=%h/.local/bin/osmosis sync --watch -- koppi run main --
 Restart=always
 RestartSec=30
 

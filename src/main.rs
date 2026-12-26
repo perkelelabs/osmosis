@@ -1,6 +1,6 @@
-//! `tandem keep`: a version of each git project as it is now, with what is not committed.
-//! See docs/keep.md. `tandem compare`: what differs between two computers. See docs/compare.md.
-//! `tandem sync`: makes a project the same on both. See docs/sync.md.
+//! `osmosis keep`: a version of each git project as it is now, with what is not committed.
+//! See docs/keep.md. `osmosis compare`: what differs between two computers. See docs/compare.md.
+//! `osmosis sync`: makes a project the same on both. See docs/sync.md.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -8,20 +8,20 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-use tandem::compare::{Bytes, Difference, Side, State, differences, questions};
-use tandem::sync::Use;
-use tandem::{Kept, find, keep, keep_changed, relation, scan};
+use osmosis::compare::{Bytes, Difference, Side, State, differences, questions};
+use osmosis::sync::Use;
+use osmosis::{Kept, find, keep, keep_changed, relation, scan};
 
 mod run;
 
 const HELP: &str = "\
-tandem keep [--quiet] [DIR...]   keep the state of each git project below DIR (~/dev)
-tandem unkept [DIR]              list the directories in DIR that are in no git project
-tandem compare [--all] [DIR] -- COMMAND...
+osmosis keep [--quiet] [DIR...]   keep the state of each git project below DIR (~/dev)
+osmosis unkept [DIR]              list the directories in DIR that are in no git project
+osmosis compare [--all] [DIR] -- COMMAND...
                                  list what differs between DIR and ~/dev of another computer, where
                                  COMMAND starts a program, such as: ssh box, or koppi run main --
                                  (--all: each file). Writes nothing; ends with 1 on a difference
-tandem sync [PROJECT...] -- COMMAND...
+osmosis sync [PROJECT...] -- COMMAND...
                                  make all projects in ~/dev and the conversations of the agents the same
                                  here and there. With PROJECT: only these
             --use here|there     which side counts for one PROJECT that changed on both
@@ -29,9 +29,9 @@ tandem sync [PROJECT...] -- COMMAND...
             --dry-run            only say what it would do
             --watch              run on, and do each change within seconds
             --timer              quiet; shows a notification when something needs a person
-tandem status                    what needs a person, and when the other computer answered last
-tandem undo PROJECT              bring back what the last sync replaced here
-tandem state [DIR], tandem hash [DIR], tandem serve
+osmosis status                    what needs a person, and when the other computer answered last
+osmosis undo PROJECT              bring back what the last sync replaced here
+osmosis state [DIR], osmosis hash [DIR], osmosis serve
                                  what compare and sync start on the other computer";
 
 fn main() -> ExitCode {
@@ -98,7 +98,7 @@ fn main() -> ExitCode {
     }
     if dirs.is_empty() {
         let Some(home) = std::env::home_dir() else {
-            eprintln!("tandem: there is no home directory");
+            eprintln!("osmosis: there is no home directory");
             return ExitCode::FAILURE;
         };
         dirs.push(home.join("dev"));
@@ -127,7 +127,7 @@ fn main() -> ExitCode {
 
 fn result(done: Result<ExitCode, String>) -> ExitCode {
     done.unwrap_or_else(|error| {
-        eprintln!("tandem: {error}");
+        eprintln!("osmosis: {error}");
         ExitCode::from(2)
     })
 }
@@ -167,7 +167,7 @@ fn start(other: &[String], command: &str, input: &[u8]) -> Result<Bytes, String>
     let error = |error: std::io::Error| format!("{}: {error}", other[0]);
     let mut child = Command::new(&other[0])
         .args(&other[1..])
-        .args(["tandem", command])
+        .args(["osmosis", command])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -180,7 +180,7 @@ fn start(other: &[String], command: &str, input: &[u8]) -> Result<Bytes, String>
     if out.status.success() {
         Ok(out.stdout)
     } else {
-        Err(format!("`tandem {command}` failed on the other computer"))
+        Err(format!("`osmosis {command}` failed on the other computer"))
     }
 }
 
@@ -318,12 +318,12 @@ fn report(
 }
 
 fn run_keep(dirs: &[PathBuf], quiet: bool) -> ExitCode {
-    let host = tandem::host();
+    let host = osmosis::host();
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
         .or_else(|| Some(std::env::home_dir()?.join(".cache")));
-    let seen = cache.map(|dir| dir.join("tandem/keep"));
+    let seen = cache.map(|dir| dir.join("osmosis/keep"));
     let mut failed = 0;
     let (mut new, mut same) = (0, 0);
     for project in dirs.iter().flat_map(|dir| find(dir).projects) {
@@ -344,7 +344,7 @@ fn run_keep(dirs: &[PathBuf], quiet: bool) -> ExitCode {
             }
             Err(error) => {
                 failed += 1;
-                eprintln!("tandem: {}: {error}", project.display());
+                eprintln!("osmosis: {}: {error}", project.display());
             }
         }
     }
