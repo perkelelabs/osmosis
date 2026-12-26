@@ -37,6 +37,7 @@ osmosis state [DIR], osmosis hash [DIR], osmosis serve
                                  what compare and sync start on the other computer";
 
 fn main() -> ExitCode {
+    osmosis::thrifty();
     let mut args = std::env::args().skip(1);
     let command = args.next().unwrap_or_default();
     let (mut quiet, mut all) = (false, false);

@@ -1,3 +1,26 @@
+/// Makes glibc give memory back: large parts come from the kernel and go there at once, and all threads share one
+/// heap. Without it the service has twice the memory after a full run. For the start of the program.
+pub fn thrifty() {
+    #[cfg(target_env = "gnu")]
+    {
+        use std::ffi::c_int;
+        unsafe extern "C" {
+            fn mallopt(what: c_int, value: c_int) -> c_int;
+        }
+        const TRIM_THRESHOLD: c_int = -1;
+        const MMAP_THRESHOLD: c_int = -3;
+        const ARENA_MAX: c_int = -8;
+        for (what, value) in [
+            (ARENA_MAX, 1),
+            (MMAP_THRESHOLD, 64 << 10),
+            (TRIM_THRESHOLD, 128 << 10),
+        ] {
+            // SAFETY: it only sets a number of the allocator, before there are other threads.
+            unsafe { mallopt(what, value) };
+        }
+    }
+}
+
 /// Gives the memory back that a full run took. Only glibc keeps it.
 pub fn trim() {
     #[cfg(target_env = "gnu")]
