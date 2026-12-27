@@ -144,6 +144,23 @@ fn a_project_without_a_commit_is_kept() {
 }
 
 #[test]
+fn a_project_without_a_commit_inside_does_not_stop_the_rest() {
+    let dir = Dir::new();
+    let project = dir.project();
+    commit(&project, "one");
+    let inside = project.join("inside [1]");
+    fs::create_dir(&inside).unwrap();
+    git(&inside, &["init", "-q"]);
+    fs::write(inside.join("own"), "own").unwrap();
+    fs::write(project.join("new"), "new").unwrap();
+    let Kept::New { left_out, .. } = keep(&project, "box").unwrap() else {
+        panic!("nothing new");
+    };
+    assert_eq!(left_out, ["inside [1]/"]);
+    assert_eq!(git(&project, &["show", &format!("{REF}:new")]), "new");
+}
+
+#[test]
 fn deleted_files_are_in_the_version_before() {
     let dir = Dir::new();
     let project = dir.project();
@@ -162,10 +179,10 @@ fn large_new_files_are_left_out_and_named() {
     fs::write(project.join("small"), "small").unwrap();
     let large = fs::File::create(project.join("large [1].bin")).unwrap();
     large.set_len(LARGE + 1).unwrap();
-    let Kept::New { large, .. } = keep(&project, "box").unwrap() else {
+    let Kept::New { left_out, .. } = keep(&project, "box").unwrap() else {
         panic!("nothing was kept");
     };
-    assert_eq!(large, ["large [1].bin"]);
+    assert_eq!(left_out, ["large [1].bin"]);
     assert_eq!(git(&project, &["ls-tree", "--name-only", REF]), "small");
 }
 

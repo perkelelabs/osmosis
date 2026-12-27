@@ -337,12 +337,14 @@ fn run_keep(dirs: &[PathBuf], quiet: bool) -> ExitCode {
         };
         match kept {
             Ok(Kept::Same) => same += 1,
-            Ok(Kept::New { commit, large }) => {
+            Ok(Kept::New { commit, left_out }) => {
                 new += 1;
                 if !quiet {
                     println!("{} {}", &commit[..12.min(commit.len())], project.display());
-                    for file in large {
-                        println!("             too large, not kept: {file}");
+                    for file in left_out {
+                        println!(
+                            "             not kept, too large or a project without a commit: {file}"
+                        );
                     }
                 }
             }

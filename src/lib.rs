@@ -97,7 +97,10 @@ const JUNK: [&str; 18] = [
 #[derive(Debug, PartialEq)]
 pub enum Kept {
     Same,
-    New { commit: String, large: Vec<String> },
+    New {
+        commit: String,
+        left_out: Vec<String>,
+    },
 }
 
 #[derive(Debug, Default)]
@@ -239,18 +242,23 @@ pub fn keep(project: &Path, host: &str) -> Result<Kept, String> {
         filters: git.filters,
     };
 
-    let mut large = Vec::new();
+    let mut left_out = Vec::new();
     let mut paths = b".\0".to_vec();
     let new = git.run(&["ls-files", "--others", "--exclude-standard", "-z"], None)?;
     for file in new.split(|byte| *byte == 0).filter(|file| !file.is_empty()) {
         let text = String::from_utf8_lossy(file);
         let is_large = fs::symlink_metadata(project.join(&*text))
             .is_ok_and(|about| about.is_file() && about.len() > LARGE);
-        if is_large {
+        // A project in this one goes in as its commit. Git refuses all files when it has none.
+        let is_empty_project = file.ends_with(b"/")
+            && Git::open(&project.join(&*text))
+                .line(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+                .is_err();
+        if is_large || is_empty_project {
             paths.extend_from_slice(b":(exclude,literal,top)");
             paths.extend_from_slice(file);
             paths.push(0);
-            large.push(text.into_owned());
+            left_out.push(text.into_owned());
         }
     }
     git.run(
@@ -299,7 +307,7 @@ pub fn keep(project: &Path, host: &str) -> Result<Kept, String> {
     // Only when no other run was faster.
     let old = last.unwrap_or_else(|| "0".repeat(commit.len()));
     git.run(&["update-ref", &name, &commit, &old], None)?;
-    Ok(Kept::New { commit, large })
+    Ok(Kept::New { commit, left_out })
 }
 
 /// What the commit `here` is to the commit `there`, as far as this computer knows both.

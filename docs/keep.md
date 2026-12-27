@@ -12,7 +12,7 @@ not in it. `osmosis keep` makes a version of that too: a timer runs it every fiv
 `keep` does not touch the branch, the index or the files, runs no hooks, and makes nothing when nothing changed.
 It remembers in `~/.cache/osmosis/keep` what it saw last, and leaves a project without a change alone: `git add` would set
 the time of all objects of its uncommitted files again, and Syncthing would send these to the other computers each time.
-What git ignores is not kept, and new files above 20 MB are left out and named.
+What git ignores is not kept, and new files above 20 MB and projects inside without a commit are left out and named.
 
 ## Get something back
 
