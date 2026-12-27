@@ -1267,7 +1267,7 @@ impl Client {
         folder: &'static Folder,
         names: Option<&BTreeSet<Bytes>>,
     ) -> Result<(), Failed> {
-        let title = format!("conversations of {}", folder.name);
+        let title = format!("{} of {}", folder.what, folder.name);
         self.show(title.clone());
         let done = self.folder(folder, names);
         let count = done.as_ref().copied().unwrap_or_default();
@@ -1803,6 +1803,13 @@ impl Client {
         there: Option<&Entry>,
     ) -> Result<Option<Option<Entry>>, Failed> {
         let mine = Failed::Here;
+        if folder.asks {
+            return Err(mine(format!(
+                "{}/{} is not the same on both computers. Nothing was written. Move the wrong one away",
+                local.root.display(),
+                text(name)
+            )));
+        }
         let id = folder.name.as_bytes();
         let here = local.now.get(name).cloned();
         let here = here.as_ref();

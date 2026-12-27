@@ -11,7 +11,7 @@ osmosis sync --dry-run -- koppi run main --    # only say what it would do
 
 `scripts/install-sync.sh` installs the first one as the service `osmosis-sync`, on one computer of the two. The
 other one only needs the program, in the same version. Everything goes through the command after `--`: osmosis
-opens no port.
+opens no port. `scripts/update.sh main` puts a new version on both at once: two versions do not talk to each other.
 
 ## What is synced
 
@@ -22,6 +22,16 @@ opens no port.
 - **Files in `~/dev` without git**, together by their first directory.
 - **Conversations** of Claude, Codex and agy (`src/folder.rs` has the directories). agy has live databases: `koppi-sync agy`
   of koppi makes whole copies, and osmosis carries those.
+- **Logins**, so that the other computer can do the same work:
+  - The vaults of Finer Pass (`pass`), encrypted. The key of each device stays on its computer: a new one is let in once
+    with `pass vault authorize`.
+  - The accounts and tokens of `mailbox` (`~/.mailbox`, `~/.gmail-mcp`, `~/.config/mailbox`) and the client in
+    `~/.config/google-oauth`.
+  - The browser profiles of `web3` (`WEB3_PROFILE`). They are live databases too: `koppi-sync web3` makes whole copies while
+    no browser has them open, and what was used last wins.
+
+  Not the logins of the agents, GitHub and Cloudflare: their tokens work only once, and `tokenhub` has them for all
+  computers. SSH and GPG keys stay on their computer.
 
 A new project comes by itself. Not synced: builds and caches (`JUNK` in `src/lib.rs`), files above 1 GB, and the
 paths in `~/.config/osmosis/left-out`, one below `~/dev` on each line. That file is only needed on the computer
@@ -40,6 +50,9 @@ branch, on two computers. It stops the project, writes nothing and shows a notif
 In a conversation usually one side only went on: the longer one stays. If both wrote, the newer one stays, the
 other one goes to `~/.local/state/osmosis/folders/replaced` for 30 days, and the journal of the service says so. A conversation that one side
 deletes stays on the other one, because the agents remove old ones by themselves.
+
+Logins follow the same rule, but not the keyring of a vault. Without it the vault cannot be opened, so when it is
+different on both sides osmosis writes nothing and asks: move the wrong `keyring.json` away.
 
 ## Safety
 

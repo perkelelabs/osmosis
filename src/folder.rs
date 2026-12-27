@@ -1,4 +1,4 @@
-//! Folders of files that each stand alone, such as the conversations of the agents. A file that one side
+//! Folders of files that each stand alone, such as the conversations of the agents and the logins of programs. A file that one side
 //! deletes stays on the other one: the agents remove old conversations, each computer for itself.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,9 +32,13 @@ pub struct Folder {
     pub deletes: bool,
     /// Has very many directories, most of them old.
     pub is_wide: bool,
+    /// The newer file does not win when both wrote: a person chooses. For what cannot be made again.
+    pub asks: bool,
+    /// What it has, for the monitor.
+    pub what: &'static str,
 }
 
-pub const FOLDERS: [Folder; 5] = [
+pub const FOLDERS: [Folder; 11] = [
     folder("claude", ".claude/projects", false),
     folder("codex", ".codex/sessions", false),
     Folder {
@@ -48,7 +52,29 @@ pub const FOLDERS: [Folder; 5] = [
     ),
     // Whole copies of the databases of agy, which `koppi-sync agy` makes and takes.
     folder("agy-copies", ".local/state/koppi-sync/agy", true),
+    // The vaults of Finer Pass, encrypted. Its changes are files that nobody writes again, and only the keyring can
+    // be on both. The key of the device is next to the vaults and stays on its computer.
+    Folder {
+        asks: true,
+        ..login("pass", ".local/share/finer-pass/vaults")
+    },
+    login("mailbox", ".mailbox"),
+    login("mailbox-config", ".config/mailbox"),
+    login("gmail", ".gmail-mcp"),
+    login("google-oauth", ".config/google-oauth"),
+    // Whole copies of the browser profiles of web3, which `koppi-sync web3` makes and takes.
+    Folder {
+        deletes: true,
+        ..login("web3-copies", ".local/state/koppi-sync/web3")
+    },
 ];
+
+const fn login(name: &'static str, path: &'static str) -> Folder {
+    Folder {
+        what: "logins",
+        ..folder(name, path, false)
+    }
+}
 
 const fn folder(name: &'static str, path: &'static str, deletes: bool) -> Folder {
     Folder {
@@ -56,6 +82,8 @@ const fn folder(name: &'static str, path: &'static str, deletes: bool) -> Folder
         path,
         deletes,
         is_wide: false,
+        asks: false,
+        what: "conversations",
     }
 }
 
@@ -629,7 +657,16 @@ fn walk(root: &Path, below: &[u8], hashes: &mut Hashes, all: &mut Table) -> Resu
     Ok(())
 }
 
+/// Programs write a new file under such a name first. A deletion is not told, so it would stay on the other side.
+fn is_temporary(name: &[u8]) -> bool {
+    let last = name.rsplit(|byte| *byte == b'/').next().unwrap_or(name);
+    last.starts_with(b".tmp-") || last.windows(5).any(|part| part == b".tmp.")
+}
+
 fn look(root: &Path, name: &[u8], about: &fs::Metadata, hashes: &mut Hashes, all: &mut Table) {
+    if is_temporary(name) {
+        return;
+    }
     if (about.is_file() || about.is_symlink()) && about.len() <= LARGEST {
         let hash = hashes.of(root, name, about);
         // Gone, or not readable.
@@ -677,6 +714,16 @@ mod tests {
         }
         assert_eq!(of(a, None, a), [Step::Leave, Step::DeleteThere]);
         assert_eq!(of(a, a, None), [Step::Leave, Step::DeleteHere]);
+    }
+
+    #[test]
+    fn temporary_names() {
+        for name in [".tmp-1", "personal/ops/.tmp-a1", "google/token.json.tmp.77"] {
+            assert!(is_temporary(name.as_bytes()), "{name}");
+        }
+        for name in ["a.tmp", "tmp-1", ".tmp-1/a", "x.tmp.d/a"] {
+            assert!(!is_temporary(name.as_bytes()), "{name}");
+        }
     }
 
     #[test]

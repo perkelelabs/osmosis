@@ -608,6 +608,52 @@ fn a_change_in_the_middle_of_a_large_file_arrives() {
     assert!(!of("b").exists());
 }
 
+#[test]
+fn logins_go_to_the_other_computer() {
+    let two = Two::new("logins");
+    let of = |home: &str, name: &str| two.0.join(home).join(name);
+    let pass = ".local/share/finer-pass";
+    let ring = format!("{pass}/vaults/personal/keyring.json");
+    let op = |name: &str| format!("{pass}/vaults/personal/ops/{name}");
+    write(&of("a", &ring), "ring");
+    write(&of("a", &op("1.enc")), "1");
+    write(&of("a", &op(".tmp-2")), "half");
+    write(&of("a", &format!("{pass}/device.json")), "key of a");
+    write(&of("a", ".mailbox/google/token.json"), "token");
+    fs::set_permissions(
+        of("a", ".mailbox/google/token.json"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    assert_eq!(two.all(&[]).0, 0);
+    assert_eq!(read(&of("b", &ring)), "ring");
+    assert_eq!(read(&of("b", &op("1.enc"))), "1");
+    assert!(!of("b", &op(".tmp-2")).exists());
+    assert!(!of("b", &format!("{pass}/device.json")).exists());
+    let token = fs::metadata(of("b", ".mailbox/google/token.json")).unwrap();
+    assert_eq!(token.permissions().mode() & 0o777, 0o600);
+
+    // Both write, each its own change.
+    write(&of("a", &op("2.enc")), "2");
+    write(&of("b", &op("3.enc")), "3");
+    assert_eq!(two.all(&[]), (0, "pass: 2 files\n".into()));
+    assert_eq!(read(&of("a", &op("3.enc"))), "3");
+
+    // Without its keyring a vault is lost: the newer one does not win.
+    write(&of("a", &ring), "ring of a");
+    write(&of("b", &ring), "ring of b");
+    let (code, text) = two.all(&[]);
+    assert!(
+        code != 0 && text.contains("Move the wrong one away"),
+        "{text}"
+    );
+    assert_eq!(read(&of("a", &ring)), "ring of a");
+    assert_eq!(read(&of("b", &ring)), "ring of b");
+    fs::remove_file(of("b", &ring)).unwrap();
+    two.settle();
+    assert_eq!(read(&of("b", &ring)), "ring of a");
+}
+
 /// The program that runs on, and that a test can wait for.
 #[cfg(target_os = "linux")]
 struct Watch(std::process::Child);
