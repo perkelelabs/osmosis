@@ -5,6 +5,8 @@ StartLimitIntervalSec=0
 [Service]
 Nice=10
 IOSchedulingClass=idle
+# The service starts before the desktop tells where the keys are, and would never learn it.
+Environment=SSH_AUTH_SOCK=%t/gcr/ssh
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
 ExecStart=%h/.local/bin/osmosis sync --watch -- koppi run main --
 Restart=always
