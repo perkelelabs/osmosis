@@ -13,6 +13,12 @@ osmosis sync --dry-run -- koppi run main --    # only say what it would do
 other one only needs the program, in the same version. Everything goes through the command after `--`: osmosis
 opens no port. `scripts/update.sh main` puts a new version on both at once: two versions do not talk to each other.
 
+## More than two computers
+
+The service has one partner, but a computer can answer several services. So three computers make a chain: `x` and `main2`
+both sync with `main`, and a change goes through it. While the one in the middle is away, the others do not see each other.
+Tried with three computers that all wrote at once. "another osmosis works on it" in the journal is normal then: it tries again.
+
 ## What is synced
 
 - **Each project in `~/dev`**, also linked worktrees, submodules and projects in projects: the checked out
